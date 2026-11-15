@@ -51,10 +51,19 @@ const tableRows = computed(() =>
   }))
 )
 
+// Snapshot of what is actually in the file, so unsaved edits are visible (F14).
+const savedSnapshot = ref('')
+function snapshotOf(list: HostEntry[]): string {
+  return JSON.stringify(list.map(e => [e.ip, e.hostnames.join(' '), e.comment || '', e.enabled]))
+}
+const hasUnsavedChanges = computed(() =>
+  savedSnapshot.value !== '' && snapshotOf(entries.value) !== savedSnapshot.value)
+
 async function loadEntries() {
   loading.value = true
   try {
     entries.value = await api.listHostsEntries()
+    savedSnapshot.value = snapshotOf(entries.value)
     errorDetail.value = ''
   } catch (e) {
     entries.value = []
@@ -93,6 +102,7 @@ async function saveFile() {
       throw new Error(execution.message)
     }
     saveResult.value = 'success'
+    savedSnapshot.value = snapshotOf(entries.value)
     errorDetail.value = ''
     setTimeout(() => { saveResult.value = null }, 4000)
   } catch (e) {
@@ -181,6 +191,7 @@ function removeEntry(entry: HostEntry) {
         <BaseButton variant="accent" icon="save" @click="reviewSave" :loading="saving" :disabled="entries.length === 0">
           Save to File
         </BaseButton>
+        <BaseBadge v-if="hasUnsavedChanges" variant="warning" size="sm">Unsaved changes — not in the hosts file yet</BaseBadge>
         <BaseBadge variant="warning" size="sm">Experimental</BaseBadge>
       </div>
     </div>
@@ -283,12 +294,12 @@ function removeEntry(entry: HostEntry) {
       :open="showSaveConfirm"
       :operation-plan="pendingPlan"
       title="Save Hosts File?"
-      description="This immutable Experimental plan writes the canonical hosts file, rejects changed-since-preview content, and verifies the result. Exact ACL and timestamp restoration is not yet proven."
+      description="This writes the Windows hosts file with exactly the entries listed below, then reads it back to check. If the file changed since you opened this page, the save is stopped. Websites or local apps that use these names may stop working until you change them back yourself."
       :items="[
         { label: 'Target file', value: 'C:\\Windows\\System32\\drivers\\etc\\hosts', risk: 'high' },
         { label: 'Entries to write', value: String(entries.length), risk: 'medium' },
-        { label: 'Undo', value: 'Unavailable until metadata restoration is proven', risk: 'high' },
-        { label: 'DNS cache', value: 'Existing cached results may remain temporarily', risk: 'medium' },
+        { label: 'Undo', value: 'No automatic undo. Keep a note of changes so you can edit them back.', risk: 'high' },
+        { label: 'When it takes effect', value: 'Usually straight away, but some apps may keep using old results for a while', risk: 'medium' },
       ]"
       confirm-label="Save Hosts File"
       cancel-label="Cancel"

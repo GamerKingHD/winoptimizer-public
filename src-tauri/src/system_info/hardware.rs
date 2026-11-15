@@ -1,5 +1,6 @@
 //! Hardware inventory via WMI and Win32 API.
 
+use super::get_registry_string;
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 use sysinfo::{DiskKind, Disks, System};
@@ -443,52 +444,6 @@ fn get_registry_qword(key: &str, value_name: &str) -> Option<u64> {
 
         if result.is_ok() && value_type == REG_QWORD && buf_size == 8 {
             Some(u64::from_ne_bytes(buf))
-        } else {
-            None
-        }
-    }
-}
-
-fn get_registry_string(key: &str, value_name: &str) -> Option<String> {
-    let (hive_str, path) = if let Some(pos) = key.find('\\') {
-        (&key[..pos], key[pos + 1..].to_string())
-    } else {
-        return None;
-    };
-
-    use windows::core::*;
-    use windows::Win32::System::Registry::*;
-
-    let hive = match hive_str {
-        "HKLM" => HKEY_LOCAL_MACHINE,
-        "HKCU" => HKEY_CURRENT_USER,
-        _ => return None,
-    };
-
-    unsafe {
-        let mut hkey = std::mem::zeroed();
-        if RegOpenKeyExW(hive, &HSTRING::from(&path), Some(0), KEY_READ, &mut hkey).is_err() {
-            return None;
-        }
-
-        let mut buf = [0u16; 4096];
-        let mut buf_size = (buf.len() * 2) as u32;
-        let mut value_type = REG_VALUE_TYPE::default();
-
-        let result = RegQueryValueExW(
-            hkey,
-            &HSTRING::from(value_name),
-            None,
-            Some(&mut value_type as *mut REG_VALUE_TYPE),
-            Some(buf.as_mut_ptr() as *mut u8),
-            Some(&mut buf_size),
-        );
-
-        let _ = RegCloseKey(hkey);
-
-        if result.is_ok() && (value_type == REG_SZ || value_type == REG_EXPAND_SZ) {
-            let len = (buf_size as usize / 2).saturating_sub(1);
-            Some(String::from_utf16_lossy(&buf[..len]))
         } else {
             None
         }

@@ -6,18 +6,20 @@ import { checkElevated } from '../api/tauri'
 const router = useRouter()
 const route = useRoute()
 const collapsed = ref(false)
-const isElevated = ref(true)
+// null = not checked yet; never assume administrator access (audit F17).
+const isElevated = ref<boolean | null>(null)
 
 const items = [
-  { name: 'Home', path: '/', icon: 'home' },
-  { name: 'Clean Up', path: '/disk-cleaner', icon: 'clean' },
-  { name: 'Disk Analyzer', path: '/disk-analyzer', icon: 'disk' },
-  { name: 'Performance', path: '/performance', icon: 'performance' },
-  { name: 'Startup Manager', path: '/startup-manager', icon: 'startup' },
-  { name: 'Tools', path: '/tools', icon: 'tools' },
-  { name: 'System Tweaks', path: '/system-tweaks', icon: 'tweaks' },
-  { name: 'History & Undo', path: '/history', icon: 'history' },
-  { name: 'Privacy & Updates', path: '/privacy', icon: 'privacy' },
+  { name: 'Home', path: '/', icon: 'home', admin: false },
+  { name: 'Clean Up', path: '/disk-cleaner', icon: 'clean', admin: false },
+  { name: 'Disk Analyzer', path: '/disk-analyzer', icon: 'disk', admin: false },
+  { name: 'Performance', path: '/performance', icon: 'performance', admin: false },
+  { name: 'Startup Manager', path: '/startup-manager', icon: 'startup', admin: false },
+  { name: 'Tools', path: '/tools', icon: 'tools', admin: false },
+  { name: 'System Tweaks', path: '/system-tweaks', icon: 'tweaks', admin: true },
+  { name: 'History & Undo', path: '/history', icon: 'history', admin: false },
+  { name: 'Privacy & Updates', path: '/privacy', icon: 'privacy', admin: false },
+  { name: 'Settings', path: '/settings', icon: 'settings', admin: false },
 ]
 
 onMounted(async () => {
@@ -42,7 +44,7 @@ function prefetch(path: string) {
     </div>
 
     <nav class="sidebar-nav" aria-label="Main navigation">
-      <button v-for="item in items" :key="item.path" class="nav-item" :class="{ active: route.path === item.path }" :aria-current="route.path === item.path ? 'page' : undefined" type="button" :title="collapsed ? item.name : undefined" @click="navigate(item.path)" @mouseenter="prefetch(item.path)">
+      <button v-for="item in items" :key="item.path" class="nav-item" :class="{ active: route.path === item.path }" :aria-current="route.path === item.path ? 'page' : undefined" :aria-label="item.name" type="button" :title="item.name" @click="navigate(item.path)" @mouseenter="prefetch(item.path)">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
           <path v-if="item.icon === 'home'" d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
           <path v-else-if="item.icon === 'clean'" d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" />
@@ -55,12 +57,13 @@ function prefetch(path: string) {
           <path v-else d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm0-12v2m0 13v2m8.5-8.5h-2m-13 0h-2m14.5-6-1.4 1.4M7.4 16.6 6 18m12 0-1.4-1.4M7.4 7.4 6 6" />
         </svg>
         <span v-show="!collapsed">{{ item.name }}</span>
+        <span v-if="item.admin && !collapsed" class="nav-admin-badge">Admin</span>
       </button>
     </nav>
 
-    <div v-if="!isElevated && !collapsed" class="limited-mode">
+    <div v-if="isElevated === false && !collapsed" class="limited-mode">
       <strong>Limited Mode</strong>
-      <span>Some actions need administrator access.</span>
+      <span>Some actions need administrator access. Windows will ask for approval when you confirm those actions, and WinOptimizer may restart to finish them.</span>
     </div>
   </aside>
 </template>
@@ -80,5 +83,6 @@ function prefetch(path: string) {
 .nav-icon { width: 18px; height: 18px; flex: 0 0 18px; }
 .limited-mode { display: grid; gap: var(--space-1); margin-top: auto; padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-lg); color: var(--text-secondary); font-size: var(--text-xs); }
 .limited-mode strong { color: var(--text-primary); }
+.nav-admin-badge { margin-left: auto; font-size: var(--text-xs); color: var(--warning); }
 @media (max-width: 760px) { .sidebar { width: var(--sidebar-collapsed-width); min-width: var(--sidebar-collapsed-width); padding-inline: var(--space-2); } .brand-name, .collapse-button, .nav-item span { display: none !important; } .sidebar-brand, .nav-item { justify-content: center; padding-inline: 0; } }
 </style>

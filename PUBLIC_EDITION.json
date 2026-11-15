@@ -1,16 +1,16 @@
 {
   "edition": "community",
   "generatedFrom": "private",
-  "generatedAt": "2026-10-16T13:45:34.434Z",
-  "sourceCommit": "da6975a68ee5fe38890c81009b7df5340a5d7b1d",
-  "sourceTreeHash": "319328b7a55018dd7bb6a09ec7ae36e76c8bcd86",
+  "generatedAt": "2026-11-15T16:15:32.766Z",
+  "sourceCommit": "afc83be9a2be2ed736494fdfd83ab06443ab193e",
+  "sourceTreeHash": "db43d201c611b03b28310f1bca493021c7e9d169",
   "sourceDirty": false,
   "version": "1.0.0",
-  "files": 552,
+  "files": 505,
   "counts": {
-    "copied": 546,
+    "copied": 499,
     "overlay": 0,
-    "regionStripped": 20,
+    "regionStripped": 21,
     "generated": 6
   },
   "note": "Generated tree. Do not develop here. Edit the private repository and re-export."

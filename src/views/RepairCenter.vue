@@ -235,6 +235,14 @@ onActivated(() => {
       </BaseButton>
     </div>
 
+    <BaseCard v-if="running" variant="glass" class="trust-card" role="status">
+      <p><strong>Repair running.</strong> This can take several minutes and the PC may look idle — that is normal. Keep this app open. If you cancel or the app closes, check History &amp; Undo afterwards: the change may already have partly taken effect and cannot be automatically undone.</p>
+    </BaseCard>
+
+    <BaseCard v-if="workflow === 'manual'" variant="glass" class="trust-card">
+      <p><strong>Not sure where to start?</strong> Use Diagnose &amp; Repair first and choose “Collect evidence”. Collecting evidence does not change your PC. Only run a Manual Tool when its description matches your problem.</p>
+    </BaseCard>
+
     <section v-if="workflow === 'guided' && selectedGuide" class="guided-workflow">
       <BaseCard variant="glass" class="guide-card">
         <div class="guide-heading">
@@ -402,6 +410,7 @@ onActivated(() => {
         { label: 'Admin', value: selected.requires_admin ? 'Required' : 'Not required', risk: selected.requires_admin ? 'medium' : 'low' },
         { label: 'System impact', value: selected.mutates_system ? 'May change Windows state' : 'Read-only check', risk: selected.mutates_system ? 'medium' : 'low' },
         { label: 'Restart', value: selected.restart_required ? 'Required after command' : 'Not expected', risk: selected.restart_required ? 'medium' : 'info' },
+        { label: 'Recovery', value: selected.mutates_system ? 'No automatic undo in WinOptimizer. A Windows restore point may be attempted first — check History afterwards.' : 'Read-only check: nothing to undo', risk: selected.mutates_system ? 'high' : 'info' },
         { label: 'Verification scope', value: selected.verification_scope.replaceAll('_', ' '), risk: 'info' },
         { label: 'Verification', value: selected.verification_method, risk: 'info' },
         { label: 'Limitations', value: selected.limitations, risk: 'info' }

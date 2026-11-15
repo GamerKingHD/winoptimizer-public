@@ -94,7 +94,7 @@ test.describe('WinOptimizer browser shell', () => {
 
   test('sidebar navigation updates the active route', async ({ page }) => {
     await page.goto('/')
-    await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button')).toHaveCount(9)
+    await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button')).toHaveCount(10)
     await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Clean Up', exact: true }).click()
     await expect(page).toHaveURL(/disk-cleaner/)
     await expect(page.locator('body')).toContainText('Clean Up')
@@ -270,5 +270,51 @@ test.describe('WinOptimizer browser shell', () => {
       path: test.info().outputPath('cleanup-800x600-zoom-200.png'),
       fullPage: true,
     })
+  })
+
+  test('never shows raw runtime errors and exposes Settings in navigation (audit F16/F19)', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Settings' })).toBeVisible()
+    for (const route of routes) {
+      await page.goto(route.path)
+      await expect(page.locator('main')).toBeVisible()
+      await expect(page.locator('body')).not.toContainText('Cannot read properties')
+    }
+  })
+
+  test('permanent Clean Up confirm is destructive and restates irreversibility (audit F11)', async ({ page }) => {
+    await page.addInitScript(() => {
+      const target = {
+        target_id: 'c:\\temp\\safe.tmp', category: 'temp', resource_id: 'C:\\Temp\\safe.tmp',
+        description: 'Safe temporary file', size_bytes: 4096, last_modified: '1', confidence: 'high',
+        risk: 'low', recommended: true, recommendation_reason: 'Safe default.',
+        accessibility: 'accessible', reversibility: 'not_reversible', affected_application: null,
+        group_name: 'User temporary files', cleanup_type: 'Root', requires_elevation: false,
+      }
+      ;(window as any).__TAURI_INTERNALS__ = {
+        invoke: async (command: string) => {
+          if (command === 'scan_cleanup_targets') return { scan_id: 's1', scanned_at: '2026-07-27T12:00:00Z', targets: [target], estimated_bytes: 4096, free_space_before: 100000, failures: [] }
+          if (command === 'create_cleanup_plan') return {
+            id: 'p1',
+            descriptor: { id: 'cleanup.reference_slice', title: 'Clean Up selected targets', category: 'cleanup', risk: 'low', privilege: 'standard_user', reversibility: 'not_reversible', reboot_policy: 'not_required', experimental: false },
+            targets: [{ target_id: target.target_id, requested_action: '{}', description: target.description }],
+            warnings: [], expected_effects: [], requires_elevation: false, requires_restart: false, reversibility: 'not_reversible',
+          }
+          if (command === 'check_elevated') return true
+          throw new Error('Unexpected browser command: ' + command)
+        },
+      }
+    })
+    await page.goto('/disk-cleaner')
+    await page.getByRole('button', { name: 'Scan', exact: true }).first().click()
+    await expect(page.getByText('Choose what to clean')).toBeVisible()
+    await page.locator('select').first().selectOption('permanent')
+    await page.getByRole('button', { name: /Review 1 selected/ }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText('cannot be undone')
+    await expect(dialog).toContainText('Destructive')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
   })
 })

@@ -4,6 +4,7 @@ import AppHeader from '../components/AppHeader.vue'
 const tools = [
   { to: '/process-manager', title: 'Process Manager', description: 'Review running processes and their resource use.', icon: 'activity' },
   { to: '/repair-center', title: 'Repair Center', description: 'Review and run guided Windows repair actions.', icon: 'wrench' },
+  { to: '/diagnostics', title: 'Diagnostics Timeline', description: 'See what Windows recorded about crashes, updates, drivers and boot.', icon: 'clock' },
   { to: '/network', title: 'Network Monitor', description: 'Inspect adapters and active connections.', icon: 'network' },
   { to: '/hosts-editor', title: 'Hosts Editor', description: 'Manage entries in the Windows hosts file.', icon: 'globe' },
   { to: '/env-vars', title: 'Environment Variables', description: 'View and edit user or system variables.', icon: 'code' },
@@ -26,6 +27,7 @@ const tools = [
           <svg v-if="tool.icon === 'disk'" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" /><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></svg>
           <svg v-else-if="tool.icon === 'activity'" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 2-7h5" /></svg>
           <svg v-else-if="tool.icon === 'wrench'" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5 5L4 17v3h3l5.7-5.7a4 4 0 0 0 5-5l-3 3-3-3 3-3Z" /></svg>
+          <svg v-else-if="tool.icon === 'clock'" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
           <svg v-else-if="tool.icon === 'network'" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1" /></svg>
           <svg v-else-if="tool.icon === 'globe'" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.4 2.5 3.6 5.5 3.6 9S14.4 18.5 12 21c-2.4-2.5-3.6-5.5-3.6-9S9.6 5.5 12 3Z" /></svg>
           <svg v-else-if="tool.icon === 'code'" viewBox="0 0 24 24"><path d="m8 9-3 3 3 3M16 9l3 3-3 3M14 5l-4 14" /></svg>

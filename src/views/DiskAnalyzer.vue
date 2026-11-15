@@ -118,8 +118,16 @@ function statusLabel(status: ScanStatus): string {
   return status.replace('_', ' ')
 }
 
+const SCAN_PHASE_LABELS: Record<string, string> = {
+  walking: 'listing files',
+  hashing: 'comparing contents',
+  verifying: 'verifying groups',
+  media: 'analyzing media',
+  grouping: 'building results',
+}
+
 function scanPhaseLabel(phase: string): string {
-  return phase.replace(/_/g, ' ')
+  return SCAN_PHASE_LABELS[phase] ?? phase.replace(/_/g, ' ')
 }
 
 function budgetLabel(elapsedMs: number, budgetMs: number): string {
@@ -425,6 +433,7 @@ async function analyzeDisk() {
 }
 async function cancelCurrentScan() {
   cancelling.value = true
+  scanMessage.value = 'Stopping scan...'
   try {
     const op = activeTab.value === 'usage' ? 'disk_usage' : 'find_duplicates'
     await api.cancelScan(op)
@@ -949,6 +958,7 @@ watch(displayMode, () => {
         <div class="scan-content">
           <span class="scan-text">Analyzing {{ activeTab === 'usage' ? 'disk usage' : 'for duplicates' }}...</span>
           <span v-if="scanPhase" class="scan-phase" aria-live="polite">Phase: {{ scanPhaseLabel(scanPhase) }}</span>
+          <span v-if="scanMessage && scanProgress === 0" class="scan-phase scan-message">{{ scanMessage }}</span>
           <BaseProgress
             :value="scanProgress"
             :indeterminate="scanProgress === 0"
@@ -2236,6 +2246,11 @@ select.input {
   color: var(--text-muted);
   font-size: var(--text-xs);
   text-transform: capitalize;
+}
+
+.scan-message {
+  text-transform: none;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 900px) {

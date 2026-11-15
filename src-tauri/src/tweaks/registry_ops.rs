@@ -106,6 +106,26 @@ pub(super) fn delete_key(full_key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Read a DWORD value. `None` when the hive is unknown, the key cannot be
+/// opened, or the value is missing or not a DWORD.
+pub(super) fn read_dword(full_key: &str, value_name: &str) -> Option<u32> {
+    let (hive, path) = resolve(full_key).ok()?;
+    unsafe {
+        let key = helpers::open_key_read(hive, &path)?;
+        let value = helpers::read_reg_dword(key, value_name);
+        helpers::close_key(key);
+        value
+    }
+}
+
+/// True when every `(key, value, data)` entry currently exists as a DWORD equal
+/// to `data`.
+pub(super) fn has_dwords(expected: &[(&str, &str, u32)]) -> bool {
+    expected
+        .iter()
+        .all(|(key, value, data)| read_dword(key, value) == Some(*data))
+}
+
 fn absent_resource(full_key: &str, value_name: &str) -> TweakPhysicalResource {
     TweakPhysicalResource::RegistryDword {
         full_key: full_key.into(),
@@ -141,6 +161,14 @@ pub(super) fn capture_resource(full_key: &str, value_name: &str) -> TweakPhysica
             raw_value: raw.map(|(_, raw_value)| raw_value),
         }
     }
+}
+
+/// [`capture_resource`] for each `(key, value)` entry, in order.
+pub(super) fn capture_resources(entries: &[(&str, &str)]) -> Vec<TweakPhysicalResource> {
+    entries
+        .iter()
+        .map(|(full_key, value_name)| capture_resource(full_key, value_name))
+        .collect()
 }
 
 /// Put a value back exactly as [`capture_resource`] recorded it.
@@ -375,5 +403,58 @@ mod tests {
             delayed_auto_start: None,
         };
         assert!(restore_resource(&service, MissingKey::Error).is_err());
+    }
+
+    #[test]
+    fn read_dword_reports_only_existing_dword_values() {
+        let scratch = Scratch::new("read-dword");
+        assert_eq!(read_dword(scratch.key(), "Flag"), None, "missing key");
+        assert_eq!(read_dword("HKXX\\a", "Flag"), None, "unknown hive");
+
+        set_dword(scratch.key(), "Flag", 6).unwrap();
+        assert_eq!(read_dword(scratch.key(), "Flag"), Some(6));
+        assert_eq!(read_dword(scratch.key(), "Other"), None, "missing value");
+
+        let text: Vec<u8> = "x"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        set_raw(scratch.key(), "Name", REG_SZ, &text).unwrap();
+        assert_eq!(read_dword(scratch.key(), "Name"), None, "not a DWORD");
+    }
+
+    #[test]
+    fn has_dwords_requires_every_entry_to_exist_with_the_expected_data() {
+        let scratch = Scratch::new("has-dwords");
+        let key = scratch.key();
+        set_dword(key, "A", 1).unwrap();
+        set_dword(key, "B", 0).unwrap();
+
+        assert!(has_dwords(&[(key, "A", 1), (key, "B", 0)]));
+        assert!(!has_dwords(&[(key, "A", 1), (key, "B", 1)]), "wrong data");
+        assert!(
+            !has_dwords(&[(key, "A", 1), (key, "Missing", 0)]),
+            "absent is not zero"
+        );
+        assert!(has_dwords(&[]), "no expectations are vacuously met");
+    }
+
+    #[test]
+    fn capture_resources_keeps_entry_order_and_marks_absent_values() {
+        let scratch = Scratch::new("capture-many");
+        let key = scratch.key();
+        set_dword(key, "A", 2).unwrap();
+
+        let resources = capture_resources(&[(key, "A"), (key, "Missing")]);
+        assert_eq!(resources.len(), 2);
+        let existed: Vec<bool> = resources
+            .iter()
+            .map(|resource| match resource {
+                TweakPhysicalResource::RegistryDword { value_existed, .. } => *value_existed,
+                other => panic!("unexpected resource: {other:?}"),
+            })
+            .collect();
+        assert_eq!(existed, vec![true, false]);
     }
 }

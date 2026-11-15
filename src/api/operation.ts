@@ -258,8 +258,17 @@ export const previewOperationUndo = (journalId: string) =>
 export const executeOperationUndo = (journalId: string, confirmedPlan: OperationPlan) =>
   invoke<OperationJournalRecord>('execute_operation_undo', { journalId, confirmedPlan })
 
-export const confirmAndRequestElevation = (confirmedPlan: OperationPlan) =>
-  invoke<ElevationTicket>('confirm_and_request_elevation', { confirmedPlan })
+export const RESUME_RETURN_KEY = 'winoptimizer:resume-return-route'
+
+export const confirmAndRequestElevation = (confirmedPlan: OperationPlan) => {
+  // Remember where the user was so the elevated relaunch can return there
+  // instead of stranding them in History (audit F05).
+  try {
+    const path = window.location.pathname
+    if (path && path !== '/history') window.localStorage.setItem(RESUME_RETURN_KEY, path)
+  } catch { /* storage unavailable: fall back to History landing */ }
+  return invoke<ElevationTicket>('confirm_and_request_elevation', { confirmedPlan })
+}
 
 export const hasResumeOperationArgs = () =>
   invoke<boolean>('has_resume_operation_args')

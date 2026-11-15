@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::cmp::min;
 
 use crate::core::command_helpers::create_command;
+use crate::core::hex::decode_hex;
 use crate::core::settings::AppSettings;
 
 const FORMAT_VERSION: u32 = 1;
@@ -816,21 +817,6 @@ fn signed_payload(manifest: &SignedUpdateManifest) -> Result<Vec<u8>, UpdateErro
     .map_err(UpdateError::InvalidJson)
 }
 
-fn decode_hex(value: &str, expected_bytes: usize) -> Option<Vec<u8>> {
-    if value.len() != expected_bytes * 2 {
-        return None;
-    }
-    value
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let high = (pair[0] as char).to_digit(16)? as u8;
-            let low = (pair[1] as char).to_digit(16)? as u8;
-            Some((high << 4) | low)
-        })
-        .collect()
-}
-
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), UpdateError> {
     let parent = path
         .parent()
@@ -848,39 +834,12 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), UpdateError> {
             .open(&temporary)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        replace_atomically(&temporary, path)
+        crate::core::filesystem::replace_file_atomically(&temporary, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result.map_err(UpdateError::Io)
-}
-
-fn replace_atomically(source: &Path, target: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
-
-        let mut source_wide: Vec<u16> = source.as_os_str().encode_wide().collect();
-        let mut target_wide: Vec<u16> = target.as_os_str().encode_wide().collect();
-        source_wide.push(0);
-        target_wide.push(0);
-        unsafe {
-            MoveFileExW(
-                PCWSTR(source_wide.as_ptr()),
-                PCWSTR(target_wide.as_ptr()),
-                MOVEFILE_REPLACE_EXISTING,
-            )
-        }
-        .map_err(|error| io::Error::other(error.to_string()))
-    }
-
-    #[cfg(not(windows))]
-    {
-        fs::rename(source, target)
-    }
 }
 
 #[cfg(windows)]

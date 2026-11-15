@@ -113,24 +113,24 @@ pub fn list() -> Vec<PerfTweak> {
 
 fn is_applied(tweak_id: &str) -> bool {
     match tweak_id {
-        "adjust_visual_effects" => has_dwords(&[(
+        "adjust_visual_effects" => ops::has_dwords(&[(
             r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects",
             "VisualFXSetting",
             2,
         )]),
-        "processor_scheduling" => has_dwords(&[(
+        "processor_scheduling" => ops::has_dwords(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl",
             "Win32PrioritySeparation",
             38,
         )]),
         "high_performance_power" => active_power_plan_is("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"),
-        "disable_startup_delay" => has_dwords(&[(
+        "disable_startup_delay" => ops::has_dwords(&[(
             r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Serialize",
             "StartupDelayInMSec",
             0,
         )]),
         "disable_indexing" => service_is_disabled("WSearch"),
-        "disable_hibernation" => has_dwords(&[
+        "disable_hibernation" => ops::has_dwords(&[
             (
                 r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
                 "HibernateEnabled",
@@ -142,16 +142,16 @@ fn is_applied(tweak_id: &str) -> bool {
                 0,
             ),
         ]),
-        "disable_fast_startup" => has_dwords(&[(
+        "disable_fast_startup" => ops::has_dwords(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
             "HiberbootEnabled",
             0,
         )]),
-        "enable_game_mode" => has_dwords(&[
+        "enable_game_mode" => ops::has_dwords(&[
             (r"HKCU\SOFTWARE\Microsoft\GameBar", "AllowAutoGameMode", 1),
             (r"HKCU\SOFTWARE\Microsoft\GameBar", "AutoGameModeEnabled", 1),
         ]),
-        "disable_game_dvr" => has_dwords(&[
+        "disable_game_dvr" => ops::has_dwords(&[
             (
                 r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR",
                 "AppCaptureEnabled",
@@ -159,7 +159,7 @@ fn is_applied(tweak_id: &str) -> bool {
             ),
             (r"HKCU\System\GameConfigStore", "GameDVR_Enabled", 0),
         ]),
-        "disable_mouse_acceleration" => has_dwords(&[
+        "disable_mouse_acceleration" => ops::has_dwords(&[
             (r"HKCU\Control Panel\Mouse", "MouseSpeed", 0),
             (r"HKCU\Control Panel\Mouse", "MouseThreshold1", 0),
             (r"HKCU\Control Panel\Mouse", "MouseThreshold2", 0),
@@ -167,27 +167,27 @@ fn is_applied(tweak_id: &str) -> bool {
         "ultimate_performance_power" => {
             active_power_plan_is("e9a42b02-d5df-448d-aa00-03f14749eb61")
         }
-        "disable_hpet" => has_dwords(&[(
+        "disable_hpet" => ops::has_dwords(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel",
             "UsePlatformClock",
             0,
         )]),
-        "enable_tsc_sync" => has_dwords(&[(
+        "enable_tsc_sync" => ops::has_dwords(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel",
             "TscSyncPolicy",
             1,
         )]),
-        "disable_dynamic_tick" => has_dwords(&[(
+        "disable_dynamic_tick" => ops::has_dwords(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel",
             "EnableDynamicTick",
             0,
         )]),
-        "force_tsc_calibration" => has_dwords(&[(
+        "force_tsc_calibration" => ops::has_dwords(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel",
             "ForceTscCalibration",
             1,
         )]),
-        "disable_timer_coalescing" => has_dwords(&[
+        "disable_timer_coalescing" => ops::has_dwords(&[
             (
                 r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
                 "PerfEnablePackageIdle",
@@ -203,12 +203,6 @@ fn is_applied(tweak_id: &str) -> bool {
     }
 }
 
-fn has_dwords(expected: &[(&str, &str, u32)]) -> bool {
-    expected
-        .iter()
-        .all(|(key, value, data)| read_current_dword_with_existence(key, value) == (true, *data))
-}
-
 fn service_is_disabled(service: &str) -> bool {
     crate::startup::services::inspect(service)
         .map(|current| current.start_type.eq_ignore_ascii_case("disabled"))
@@ -221,11 +215,11 @@ fn active_power_plan_is(guid: &str) -> bool {
 
 pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
     let resources = match tweak_id {
-        "adjust_visual_effects" => registry_resources(&[(
+        "adjust_visual_effects" => ops::capture_resources(&[(
             r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects",
             "VisualFXSetting",
         )]),
-        "processor_scheduling" => registry_resources(&[(
+        "processor_scheduling" => ops::capture_resources(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl",
             "Win32PrioritySeparation",
         )]),
@@ -234,12 +228,12 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
                 guid: query_active_power_plan(),
             }]
         }
-        "disable_startup_delay" => registry_resources(&[(
+        "disable_startup_delay" => ops::capture_resources(&[(
             r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Serialize",
             "StartupDelayInMSec",
         )]),
         "disable_indexing" => vec![capture_service_resource("WSearch")?],
-        "disable_hibernation" => registry_resources(&[
+        "disable_hibernation" => ops::capture_resources(&[
             (
                 r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
                 "HibernateEnabled",
@@ -253,43 +247,43 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
                 "HiberbootEnabled",
             ),
         ]),
-        "disable_fast_startup" => registry_resources(&[(
+        "disable_fast_startup" => ops::capture_resources(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
             "HiberbootEnabled",
         )]),
-        "enable_game_mode" => registry_resources(&[
+        "enable_game_mode" => ops::capture_resources(&[
             (r"HKCU\SOFTWARE\Microsoft\GameBar", "AllowAutoGameMode"),
             (r"HKCU\SOFTWARE\Microsoft\GameBar", "AutoGameModeEnabled"),
         ]),
-        "disable_game_dvr" => registry_resources(&[
+        "disable_game_dvr" => ops::capture_resources(&[
             (
                 r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR",
                 "AppCaptureEnabled",
             ),
             (r"HKCU\System\GameConfigStore", "GameDVR_Enabled"),
         ]),
-        "disable_mouse_acceleration" => registry_resources(&[
+        "disable_mouse_acceleration" => ops::capture_resources(&[
             (r"HKCU\Control Panel\Mouse", "MouseSpeed"),
             (r"HKCU\Control Panel\Mouse", "MouseThreshold1"),
             (r"HKCU\Control Panel\Mouse", "MouseThreshold2"),
         ]),
-        "disable_hpet" => registry_resources(&[(
+        "disable_hpet" => ops::capture_resources(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel",
             "UsePlatformClock",
         )]),
-        "enable_tsc_sync" => registry_resources(&[(
+        "enable_tsc_sync" => ops::capture_resources(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel",
             "TscSyncPolicy",
         )]),
-        "disable_dynamic_tick" => registry_resources(&[(
+        "disable_dynamic_tick" => ops::capture_resources(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel",
             "EnableDynamicTick",
         )]),
-        "force_tsc_calibration" => registry_resources(&[(
+        "force_tsc_calibration" => ops::capture_resources(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Kernel",
             "ForceTscCalibration",
         )]),
-        "disable_timer_coalescing" => registry_resources(&[
+        "disable_timer_coalescing" => ops::capture_resources(&[
             (
                 r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
                 "PerfEnablePackageIdle",
@@ -351,17 +345,6 @@ pub fn restore_state(tweak_id: &str, state: &TweakPhysicalState) -> Result<(), S
             Ok(())
         }
     }
-}
-
-fn registry_resources(entries: &[(&str, &str)]) -> Vec<TweakPhysicalResource> {
-    entries
-        .iter()
-        .map(|(full_key, value_name)| capture_registry_resource(full_key, value_name))
-        .collect()
-}
-
-fn capture_registry_resource(full_key: &str, value_name: &str) -> TweakPhysicalResource {
-    ops::capture_resource(full_key, value_name)
 }
 
 fn capture_service_resource(service: &str) -> Result<TweakPhysicalResource, String> {
@@ -437,37 +420,6 @@ fn restore_registry_resources(state: &TweakPhysicalState, tweak_id: &str) -> Res
         }
     }
     Ok(())
-}
-
-/// Read the current DWORD value and whether it existed.
-/// Returns (existed, value).
-fn read_current_dword_with_existence(full_key: &str, value_name: &str) -> (bool, u32) {
-    let (hive_str, path) = split_hive(full_key);
-    let hive = match hive_str {
-        "HKLM" => windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
-        "HKCU" => windows::Win32::System::Registry::HKEY_CURRENT_USER,
-        _ => return (false, 0),
-    };
-
-    use crate::core::registry_helpers;
-    use windows::Win32::System::Registry::RegCloseKey;
-
-    unsafe {
-        let key = registry_helpers::open_key_read(hive, &path);
-        if let Some(k) = key {
-            match registry_helpers::read_reg_dword(k, value_name) {
-                Some(val) => {
-                    let _ = RegCloseKey(k);
-                    return (true, val);
-                }
-                None => {
-                    let _ = RegCloseKey(k);
-                    return (false, 0);
-                }
-            }
-        }
-    }
-    (false, 0)
 }
 
 /// Apply registry values after the operation layer has captured the current
@@ -696,10 +648,6 @@ fn delete_registry_value(key: &str, value: &str) -> Result<(), String> {
 /// Delete a registry value to restore Windows default behavior.
 fn revert_registry_value(full_key: &str, value_name: &str) -> Result<(), String> {
     delete_registry_value(full_key, value_name)
-}
-
-fn split_hive(full_key: &str) -> (&str, String) {
-    ops::split_hive(full_key)
 }
 
 /// Query the currently active power plan GUID from powercfg.

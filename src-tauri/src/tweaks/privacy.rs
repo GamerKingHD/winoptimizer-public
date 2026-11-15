@@ -180,7 +180,7 @@ pub fn list() -> Vec<PrivacyTweak> {
 
 fn is_applied(tweak_id: &str) -> bool {
     match tweak_id {
-        "disable_telemetry" => has_dwords(&[
+        "disable_telemetry" => ops::has_dwords(&[
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection",
                 "AllowTelemetry",
@@ -197,7 +197,7 @@ fn is_applied(tweak_id: &str) -> bool {
                 1,
             ),
         ]),
-        "disable_cortana" => has_dwords(&[
+        "disable_cortana" => ops::has_dwords(&[
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Search",
                 "AllowCortana",
@@ -209,7 +209,7 @@ fn is_applied(tweak_id: &str) -> bool {
                 0,
             ),
         ]),
-        "disable_activity_history" => has_dwords(&[
+        "disable_activity_history" => ops::has_dwords(&[
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System",
                 "EnableActivityFeed",
@@ -226,12 +226,12 @@ fn is_applied(tweak_id: &str) -> bool {
                 0,
             ),
         ]),
-        "disable_advertising_id" => has_dwords(&[(
+        "disable_advertising_id" => ops::has_dwords(&[(
             r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\AdvertisingInfo",
             "Enabled",
             0,
         )]),
-        "disable_location_tracking" => has_dwords(&[
+        "disable_location_tracking" => ops::has_dwords(&[
             (
                 r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location",
                 "Value",
@@ -243,7 +243,7 @@ fn is_applied(tweak_id: &str) -> bool {
                 1,
             ),
         ]),
-        "disable_web_search" => has_dwords(&[
+        "disable_web_search" => ops::has_dwords(&[
             (
                 r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Search",
                 "BingSearchEnabled",
@@ -260,7 +260,7 @@ fn is_applied(tweak_id: &str) -> bool {
                 1,
             ),
         ]),
-        "disable_feedback" => has_dwords(&[
+        "disable_feedback" => ops::has_dwords(&[
             (
                 r"HKCU\SOFTWARE\Microsoft\Siuf\Rules",
                 "NumberOfSIUFInPeriod",
@@ -272,27 +272,27 @@ fn is_applied(tweak_id: &str) -> bool {
                 1,
             ),
         ]),
-        "disable_tailored_experiences" => has_dwords(&[(
+        "disable_tailored_experiences" => ops::has_dwords(&[(
             r"HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent",
             "DisableTailoredExperiencesWithDiagnosticData",
             1,
         )]),
-        "disable_app_launch_tracking" => has_dwords(&[(
+        "disable_app_launch_tracking" => ops::has_dwords(&[(
             r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
             "Start_TrackProgs",
             0,
         )]),
-        "disable_delivery_optimization_p2p" => has_dwords(&[(
+        "disable_delivery_optimization_p2p" => ops::has_dwords(&[(
             r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
             "DODownloadMode",
             0,
         )]),
-        "disable_copilot" => has_dwords(&[(
+        "disable_copilot" => ops::has_dwords(&[(
             r"HKCU\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot",
             "TurnOffWindowsCopilot",
             1,
         )]),
-        "disable_find_my_device" => has_dwords(&[(
+        "disable_find_my_device" => ops::has_dwords(&[(
             r"HKLM\SOFTWARE\Policies\Microsoft\FindMyDevice",
             "AllowFindMyDevice",
             0,
@@ -302,12 +302,12 @@ fn is_applied(tweak_id: &str) -> bool {
             .flatten()
             .is_some_and(|enabled| !enabled),
         "disable_ai_service_autostart" => service_is_disabled("WSAIFabricSvc"),
-        "disable_click_to_do" => has_dwords(&[(
+        "disable_click_to_do" => ops::has_dwords(&[(
             r"HKCU\SOFTWARE\Policies\Microsoft\Windows\WindowsAI",
             "DisableClickToDo",
             1,
         )]),
-        "disable_modern_standby_networking" => has_dwords(&[
+        "disable_modern_standby_networking" => ops::has_dwords(&[
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9",
                 "ACSettingIndex",
@@ -320,7 +320,7 @@ fn is_applied(tweak_id: &str) -> bool {
             ),
         ]),
         "stop_diagtrack_service" => service_is_disabled("DiagTrack"),
-        "disable_telemetry_autologger" => has_dwords(&[(
+        "disable_telemetry_autologger" => ops::has_dwords(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\Diagtrack-Listener",
             "Start",
             0,
@@ -334,12 +334,6 @@ fn is_applied(tweak_id: &str) -> bool {
         }
         _ => false,
     }
-}
-
-fn has_dwords(expected: &[(&str, &str, u32)]) -> bool {
-    expected
-        .iter()
-        .all(|(key, value, data)| read_current_dword_with_existence(key, value) == (true, *data))
 }
 
 fn service_is_disabled(service: &str) -> bool {
@@ -356,7 +350,7 @@ fn task_is_disabled(task: &str) -> bool {
 
 pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
     let resources = match tweak_id {
-        "disable_telemetry" => registry_resources(&[
+        "disable_telemetry" => ops::capture_resources(&[
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection",
                 "AllowTelemetry",
@@ -370,7 +364,7 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
                 "ShowedToastAtSession",
             ),
         ]),
-        "disable_cortana" => registry_resources(&[
+        "disable_cortana" => ops::capture_resources(&[
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Search",
                 "AllowCortana",
@@ -380,7 +374,7 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
                 "AllowSearchToUseLocation",
             ),
         ]),
-        "disable_activity_history" => registry_resources(&[
+        "disable_activity_history" => ops::capture_resources(&[
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System",
                 "EnableActivityFeed",
@@ -394,11 +388,11 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
                 "UploadUserActivities",
             ),
         ]),
-        "disable_advertising_id" => registry_resources(&[(
+        "disable_advertising_id" => ops::capture_resources(&[(
             r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\AdvertisingInfo",
             "Enabled",
         )]),
-        "disable_location_tracking" => registry_resources(&[
+        "disable_location_tracking" => ops::capture_resources(&[
             (
                 r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location",
                 "Value",
@@ -408,7 +402,7 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
                 "DisableLocation",
             ),
         ]),
-        "disable_web_search" => registry_resources(&[
+        "disable_web_search" => ops::capture_resources(&[
             (
                 r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Search",
                 "BingSearchEnabled",
@@ -422,7 +416,7 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
                 "DisableSearchBoxSuggestions",
             ),
         ]),
-        "disable_feedback" => registry_resources(&[
+        "disable_feedback" => ops::capture_resources(&[
             (
                 r"HKCU\SOFTWARE\Microsoft\Siuf\Rules",
                 "NumberOfSIUFInPeriod",
@@ -432,33 +426,33 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
                 "DoNotShowFeedbackNotifications",
             ),
         ]),
-        "disable_tailored_experiences" => registry_resources(&[(
+        "disable_tailored_experiences" => ops::capture_resources(&[(
             r"HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent",
             "DisableTailoredExperiencesWithDiagnosticData",
         )]),
-        "disable_app_launch_tracking" => registry_resources(&[(
+        "disable_app_launch_tracking" => ops::capture_resources(&[(
             r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
             "Start_TrackProgs",
         )]),
-        "disable_delivery_optimization_p2p" => registry_resources(&[(
+        "disable_delivery_optimization_p2p" => ops::capture_resources(&[(
             r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
             "DODownloadMode",
         )]),
-        "disable_copilot" => registry_resources(&[(
+        "disable_copilot" => ops::capture_resources(&[(
             r"HKCU\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot",
             "TurnOffWindowsCopilot",
         )]),
-        "disable_find_my_device" => registry_resources(&[(
+        "disable_find_my_device" => ops::capture_resources(&[(
             r"HKLM\SOFTWARE\Policies\Microsoft\FindMyDevice",
             "AllowFindMyDevice",
         )]),
         "disable_recall" => vec![capture_optional_feature_resource("Recall")?],
         "disable_ai_service_autostart" => vec![capture_service_resource("WSAIFabricSvc")?],
-        "disable_click_to_do" => registry_resources(&[(
+        "disable_click_to_do" => ops::capture_resources(&[(
             r"HKCU\SOFTWARE\Policies\Microsoft\Windows\WindowsAI",
             "DisableClickToDo",
         )]),
-        "disable_modern_standby_networking" => registry_resources(&[
+        "disable_modern_standby_networking" => ops::capture_resources(&[
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9",
                 "ACSettingIndex",
@@ -469,7 +463,7 @@ pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
             ),
         ]),
         "stop_diagtrack_service" => vec![capture_service_resource("DiagTrack")?],
-        "disable_telemetry_autologger" => registry_resources(&[(
+        "disable_telemetry_autologger" => ops::capture_resources(&[(
             r"HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\Diagtrack-Listener",
             "Start",
         )]),
@@ -513,13 +507,6 @@ pub fn restore_state(tweak_id: &str, state: &TweakPhysicalState) -> Result<(), S
             Ok(())
         }
     }
-}
-
-fn registry_resources(entries: &[(&str, &str)]) -> Vec<TweakPhysicalResource> {
-    entries
-        .iter()
-        .map(|(full_key, value_name)| capture_registry_resource(full_key, value_name))
-        .collect()
 }
 
 fn optional_feature_state(name: &str) -> Result<Option<bool>, String> {
@@ -642,10 +629,6 @@ fn set_optional_feature(name: &str, enabled: bool) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn capture_registry_resource(full_key: &str, value_name: &str) -> TweakPhysicalResource {
-    ops::capture_resource(full_key, value_name)
 }
 
 fn capture_service_resource(service: &str) -> Result<TweakPhysicalResource, String> {
@@ -777,37 +760,6 @@ fn restore_task_resource(state: &TweakPhysicalState, task: &str) -> Result<(), S
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
-}
-
-/// Read the current DWORD value and whether it existed.
-/// Returns (existed, value).
-fn read_current_dword_with_existence(full_key: &str, value_name: &str) -> (bool, u32) {
-    let (hive_str, path) = split_hive(full_key);
-    let hive = match hive_str {
-        "HKLM" => windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
-        "HKCU" => windows::Win32::System::Registry::HKEY_CURRENT_USER,
-        _ => return (false, 0),
-    };
-
-    use crate::core::registry_helpers;
-    use windows::Win32::System::Registry::RegCloseKey;
-
-    unsafe {
-        let key = registry_helpers::open_key_read(hive, &path);
-        if let Some(k) = key {
-            match registry_helpers::read_reg_dword(k, value_name) {
-                Some(val) => {
-                    let _ = RegCloseKey(k);
-                    return (true, val);
-                }
-                None => {
-                    let _ = RegCloseKey(k);
-                    return (false, 0);
-                }
-            }
-        }
-    }
-    (false, 0)
 }
 
 /// Apply a set of registry values after the operation layer has captured the
@@ -1143,10 +1095,6 @@ fn set_registry_dword(key: &str, value: &str, data: u32) -> Result<(), String> {
 
 fn delete_registry_value(key: &str, value: &str) -> Result<(), String> {
     ops::delete_value(key, value, MissingKey::Error)
-}
-
-fn split_hive(full_key: &str) -> (&str, String) {
-    ops::split_hive(full_key)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ import BaseButton from '../components/BaseButton.vue'
 import { exportSupportBundle, type SupportBundleOptions } from '../api/operation'
 import { getSettings, updateSettings, type AppSettings } from '../api/settings'
 import { checkForUpdates, installUpdate, type UpdateCheckResult, type UpdateDistribution, type UpdateInstallResult } from '../api/update'
+import { errorMessage } from '../utils/feedback'
 
 const settings = [
   { to: '/system-info', title: 'System Information', description: 'View Windows, hardware, storage, and installed update details.', icon: 'info' },
@@ -45,7 +46,7 @@ async function loadSettings() {
     }
   } catch (error) {
     appSettings.value = null
-    settingsError.value = String(error)
+    settingsError.value = errorMessage(error)
   } finally {
     settingsLoading.value = false
   }
@@ -59,7 +60,7 @@ async function runUpdateCheck(manual: boolean) {
   try {
     updateResult.value = await checkForUpdates(manual, 'release', updateDistribution.value)
   } catch (error) {
-    updateError.value = String(error)
+    updateError.value = errorMessage(error)
   } finally {
     updateChecking.value = false
   }
@@ -72,7 +73,7 @@ async function installVerifiedUpdate() {
   try {
     updateInstallResult.value = await installUpdate(updateDistribution.value)
   } catch (error) {
-    updateError.value = String(error)
+    updateError.value = errorMessage(error)
   } finally {
     updateInstalling.value = false
   }
@@ -87,7 +88,7 @@ async function saveSettings() {
     appSettings.value = await updateSettings(appSettings.value)
     settingsSaved.value = true
   } catch (error) {
-    settingsError.value = String(error)
+    settingsError.value = errorMessage(error)
   } finally {
     settingsSaving.value = false
   }
@@ -102,7 +103,7 @@ async function createSupportBundle() {
   try {
     supportBundlePath.value = await exportSupportBundle(supportOptions.value)
   } catch (error) {
-    supportBundleError.value = String(error)
+    supportBundleError.value = errorMessage(error)
   } finally {
     exportingSupportBundle.value = false
   }
@@ -223,7 +224,7 @@ async function createSupportBundle() {
         <span v-if="updateResult.staged_artifact"> Package staged for {{ updateResult.distribution }}.</span>
       </p>
       <p v-if="updateInstallResult" class="support-result" role="status">
-        {{ updateInstallResult.status === 'portable_replacement_scheduled' ? 'Portable replacement scheduled; close and restart the app to complete it.' : 'MSI installer launched for the explicit upgrade action.' }}
+        {{ updateInstallResult.status === 'portable_replacement_scheduled' ? 'Update ready: please close and restart WinOptimizer soon to finish updating. Until you restart, you are still running the previous version.' : 'MSI installer launched for the explicit upgrade action.' }}
       </p>
       <p v-if="updateError" class="support-error" role="alert">{{ updateError }}</p>
     </section>

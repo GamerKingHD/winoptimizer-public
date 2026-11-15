@@ -28,7 +28,7 @@ import { confirmAndRequestElevation } from '../api/operation'
 import type { OperationPlan } from '../api/operation'
 import { executeSystemTweakPlan } from '../api/systemTweaks'
 import { checkElevated, getHardwareInfo, processSnapshot, type HardwareInfo, type ProcessInfo } from '../api/tauri'
-import { failure, type ActionFeedback } from '../utils/feedback'
+import { errorMessage, failure, type ActionFeedback } from '../utils/feedback'
 import { formatBytes, formatPercent } from '../utils/format'
 import { usePolling } from '../composables/usePolling'
 
@@ -87,7 +87,7 @@ async function persistExperiment(next: PerformanceExperiment) {
   try {
     experiment.value = await savePerformanceExperiment(next)
   } catch (error) {
-    experimentError.value = error instanceof Error ? error.message : String(error)
+    experimentError.value = errorMessage(error)
   }
 }
 
@@ -100,7 +100,7 @@ async function startExperiment() {
       operationId: experimentOperationId.value,
     }))
   } catch (error) {
-    experimentError.value = error instanceof Error ? error.message : String(error)
+    experimentError.value = errorMessage(error)
   }
 }
 
@@ -114,7 +114,7 @@ async function captureExperimentSample() {
       createSystemSnapshotMeasurement(hardware.value, processes.value),
     ))
   } catch (error) {
-    experimentError.value = error instanceof Error ? error.message : String(error)
+    experimentError.value = errorMessage(error)
   }
 }
 
@@ -124,7 +124,7 @@ async function markChangeApplied(rebootRequired: boolean) {
   try {
     await persistExperiment(markExperimentApplied(experiment.value, rebootRequired))
   } catch (error) {
-    experimentError.value = error instanceof Error ? error.message : String(error)
+    experimentError.value = errorMessage(error)
   }
 }
 
@@ -134,7 +134,7 @@ async function resumeExperimentAfterReboot() {
   try {
     await persistExperiment(resumeAfterReboot(experiment.value))
   } catch (error) {
-    experimentError.value = error instanceof Error ? error.message : String(error)
+    experimentError.value = errorMessage(error)
   }
 }
 
@@ -157,7 +157,7 @@ async function recordCurrentDecision(decision: ExperimentDecision) {
     }
     pendingRevertPlan.value = await preparePerformanceExperimentRevert(experiment.value.operationId ?? '')
   } catch (error) {
-    experimentError.value = error instanceof Error ? error.message : String(error)
+    experimentError.value = errorMessage(error)
   }
 }
 
@@ -182,7 +182,7 @@ async function executePendingRevert() {
     experiment.value = await recordPerformanceExperimentDecision(current, 'revert', plan.id)
     pendingRevertPlan.value = null
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = errorMessage(error)
     experimentError.value = executedOperationId
       ? `Revert operation ${executedOperationId} was attempted; inspect its journal entry before retrying. ${message}`
       : message

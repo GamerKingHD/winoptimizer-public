@@ -151,7 +151,7 @@ fn is_applied(tweak_id: &str) -> bool {
     entries(tweak_id)
         .map(|values| {
             values.iter().all(|(key, name, value)| {
-                read_dword(key, name).is_some_and(|current| current == *value)
+                ops::read_dword(key, name).is_some_and(|current| current == *value)
             })
         })
         .unwrap_or(false)
@@ -160,7 +160,7 @@ fn is_applied(tweak_id: &str) -> bool {
 pub fn capture_state(tweak_id: &str) -> Result<TweakPhysicalState, String> {
     let resources = entries(tweak_id)?
         .into_iter()
-        .map(|(full_key, value_name, _)| capture_registry_resource(full_key, value_name))
+        .map(|(full_key, value_name, _)| ops::capture_resource(full_key, value_name))
         .collect();
     Ok(TweakPhysicalState { resources })
 }
@@ -190,37 +190,12 @@ pub fn restore_state(tweak_id: &str, state: &TweakPhysicalState) -> Result<(), S
     Ok(())
 }
 
-fn capture_registry_resource(full_key: &str, value_name: &str) -> TweakPhysicalResource {
-    ops::capture_resource(full_key, value_name)
-}
-
 fn restore_registry_resource(resource: &TweakPhysicalResource) -> Result<(), String> {
     ops::restore_resource(resource, MissingKey::Ignore)
 }
 
-fn read_dword(full_key: &str, value_name: &str) -> Option<u32> {
-    let (hive, path) = split_hive(full_key);
-    let hive = match hive {
-        "HKLM" => windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
-        "HKCU" => windows::Win32::System::Registry::HKEY_CURRENT_USER,
-        _ => return None,
-    };
-    use crate::core::registry_helpers;
-    use windows::Win32::System::Registry::RegCloseKey;
-    unsafe {
-        let key = registry_helpers::open_key_read(hive, &path)?;
-        let value = registry_helpers::read_reg_dword(key, value_name);
-        let _ = RegCloseKey(key);
-        value
-    }
-}
-
 fn set_dword(full_key: &str, value_name: &str, value: u32) -> Result<(), String> {
     ops::set_dword(full_key, value_name, value)
-}
-
-fn split_hive(full_key: &str) -> (&str, String) {
-    ops::split_hive(full_key)
 }
 
 #[cfg(test)]

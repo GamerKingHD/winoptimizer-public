@@ -13,6 +13,7 @@ pub mod error;
 pub mod evidence;
 pub mod file_identity;
 pub mod filesystem;
+pub mod hex;
 pub mod hosts_operation;
 pub mod operation;
 pub mod operation_journal;

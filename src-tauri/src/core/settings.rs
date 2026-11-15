@@ -258,40 +258,14 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), SettingsError> {
             .open(&temporary)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        replace_atomically(&temporary, path)
+        crate::core::filesystem::replace_file_atomically(&temporary, path).map_err(|error| {
+            io::Error::other(format!("atomic settings replacement failed: {error}"))
+        })
     })();
     if write_result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     write_result.map_err(SettingsError::Io)
-}
-
-fn replace_atomically(source: &Path, target: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
-
-        let mut source_wide: Vec<u16> = source.as_os_str().encode_wide().collect();
-        let mut target_wide: Vec<u16> = target.as_os_str().encode_wide().collect();
-        source_wide.push(0);
-        target_wide.push(0);
-
-        unsafe {
-            MoveFileExW(
-                PCWSTR(source_wide.as_ptr()),
-                PCWSTR(target_wide.as_ptr()),
-                MOVEFILE_REPLACE_EXISTING,
-            )
-        }
-        .map_err(|error| io::Error::other(format!("atomic settings replacement failed: {error}")))
-    }
-
-    #[cfg(not(windows))]
-    {
-        fs::rename(source, target)
-    }
 }
 
 #[cfg(test)]

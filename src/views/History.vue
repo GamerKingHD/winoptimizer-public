@@ -67,6 +67,33 @@ const totalFreed = computed(() =>
   entries.value.reduce((s, e) => s + (e.original_size_bytes || 0), 0)
 )
 
+function plainOperationState(state: string): string {
+  const labels: Record<string, string> = {
+    outcome_unknown: 'Finished, but the result could not be confirmed',
+    execution_starting: 'Started, then stopped before finishing',
+    executing: 'Was in progress when it stopped',
+    mutation_completed: 'Changes were made; final checks did not finish',
+    verifying: 'Was being checked when it stopped',
+    interrupted: 'Interrupted before it finished',
+    partially_succeeded: 'Some parts succeeded',
+    not_reversible: 'Cannot be undone in WinOptimizer',
+  }
+  return labels[state] ?? state.replaceAll('_', ' ')
+}
+
+function recoveryGuidance(record: OperationJournalRecord): string {
+  const category = record.confirmed_plan.descriptor.category
+  const actions = record.requested_targets.map(target => target.requested_action).join(' ')
+  if (category === 'cleanup') {
+    return actions.includes('permanent') || actions.includes('delete_permanently')
+      ? 'Those files were permanently deleted, so they cannot be restored. This record is kept so you can see exactly what was removed.'
+      : 'WinOptimizer cannot restore these from here. Files sent to the Recycle Bin can be restored from the Windows Recycle Bin until you empty it.'
+  }
+  if (category === 'repair') return 'Windows repairs cannot be undone in WinOptimizer. If Windows created a restore point, you can use Windows System Restore instead.'
+  if (category === 'startup') return 'Open Startup Manager to change this entry again, or preview undo above if it is offered.'
+  return 'There is no automatic undo for this change in WinOptimizer. The record above shows exactly what changed, so you can reverse it in the original tool if that tool allows it.'
+}
+
 async function refresh() {
   loading.value = true
   feedback.value = null
@@ -223,7 +250,7 @@ function toggleRetryTarget(operationId: string, targetId: string) {
       <div class="section-heading">
         <div>
           <h3 id="unresolved-operations-heading">Operations requiring recovery inspection</h3>
-          <p>A previous operation reached the durable execution boundary without a terminal result. No automatic replay is performed.</p>
+          <p>An earlier change stopped before WinOptimizer could confirm the final result, so nothing was re-run automatically. Check the items below in the original tool before trying again — some may already have taken effect.</p>
         </div>
       </div>
       <BaseCard v-for="operation in unresolvedOperations" :key="operation.operation_id" class="journal-card">
@@ -231,7 +258,7 @@ function toggleRetryTarget(operationId: string, targetId: string) {
           <div>
             <div class="entry-type">
               <BaseBadge variant="warning" size="sm" dot>Outcome requires inspection</BaseBadge>
-              <span class="entry-time">{{ operation.state.replaceAll('_', ' ') }}</span>
+              <span class="entry-time">{{ plainOperationState(operation.state) }}</span>
             </div>
             <h4>{{ operation.confirmed_plan.descriptor.title }}</h4>
           </div>
@@ -250,7 +277,7 @@ function toggleRetryTarget(operationId: string, targetId: string) {
               >
               <code>{{ target.target_id }}</code>
             </label>
-            <BaseBadge variant="warning" size="sm">{{ target.state.replaceAll('_', ' ') }}</BaseBadge>
+            <BaseBadge variant="warning" size="sm">{{ plainOperationState(target.state) }}</BaseBadge>
           </li>
         </ul>
         <div class="unresolved-actions">
@@ -264,7 +291,7 @@ function toggleRetryTarget(operationId: string, targetId: string) {
           >
             Create new cleanup plan
           </BaseButton>
-          <span v-else class="undo-reason">This operation requires domain-specific rediscovery before it can be retried.</span>
+          <span v-else class="undo-reason">Open the original tool to check the current state, then try the change again from there.</span>
         </div>
       </BaseCard>
     </section>
@@ -383,7 +410,13 @@ function toggleRetryTarget(operationId: string, targetId: string) {
         <p v-if="record.diagnostic" class="journal-diagnostic">
           {{ record.diagnostic.code.replaceAll('_', ' ') }}: {{ record.diagnostic.message }}
         </p>
-        <p v-if="!record.undo_eligibility.eligible" class="undo-reason">{{ record.undo_eligibility.reason }}</p>
+        <template v-if="!record.undo_eligibility.eligible">
+          <p class="undo-reason">{{ recoveryGuidance(record) }}</p>
+          <details class="operation-details">
+            <summary>Technical reason undo is unavailable</summary>
+            <p class="undo-reason">{{ record.undo_eligibility.reason }}</p>
+          </details>
+        </template>
       </BaseCard>
     </section>
 

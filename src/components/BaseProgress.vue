@@ -51,6 +51,12 @@ const percent = computed(() => Math.min(100, Math.max(0, (props.value / props.ma
   margin-bottom: var(--space-1);
   font-size: var(--text-xs);
   color: var(--text-secondary);
+  gap: var(--space-2);
+}
+
+.progress-label > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .progress-value {

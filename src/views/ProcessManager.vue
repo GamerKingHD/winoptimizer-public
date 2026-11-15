@@ -31,6 +31,8 @@ const pendingKillPid = ref(0)
 const pendingKillName = ref('')
 const killLoading = ref(false)
 const pendingKillPlan = ref<OperationPlan | null>(null)
+const pendingKillPath = ref('')
+const pendingKillSameNameCount = ref(1)
 
 const killDescription = computed(() =>
   `The exact process target "${pendingKillName.value}" (PID: ${pendingKillPid.value}) will be terminated immediately. Unsaved data may be lost.`
@@ -62,6 +64,8 @@ async function killProcess(pid: number, name: string) {
   }
   pendingKillPid.value = pid
   pendingKillName.value = name
+  pendingKillPath.value = process.path || ''
+  pendingKillSameNameCount.value = processes.value.filter(candidate => candidate.name === name).length
   showKillConfirm.value = true
 }
 
@@ -246,6 +250,8 @@ usePolling(refresh, 3000, { immediate: true })
       :description="killDescription"
       :items="[
         { label: pendingKillName, value: pendingKillPlan?.targets[0]?.description || ('PID ' + pendingKillPid), risk: 'high' },
+        { label: 'File location', value: pendingKillPath || 'Not available — be extra careful if you do not recognise this process', risk: pendingKillPath ? 'info' : 'high' },
+        { label: 'Same-name processes', value: pendingKillSameNameCount > 1 ? `${pendingKillSameNameCount} processes share this name. Only PID ${pendingKillPid} will be terminated — check the file location.` : 'Only one process has this name', risk: pendingKillSameNameCount > 1 ? 'high' : 'info' },
         { label: 'Privilege', value: pendingKillPlan?.descriptor.privilege || 'unknown', risk: pendingKillPlan?.requires_elevation ? 'high' : 'medium' },
         { label: 'Undo', value: 'Unavailable; unsaved data may be lost', risk: 'high' }
       ]"

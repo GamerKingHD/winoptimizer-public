@@ -149,6 +149,34 @@ describe('Clean Up reference slice', () => {
     expect(wrapper.get('input[type="checkbox"]').element).toHaveProperty('checked', true)
   })
 
+  it('does not pre-select medium-risk targets even when recommended (audit F03)', async () => {
+    mocks.scan.mockResolvedValue({
+      ...scan,
+      targets: [{ ...browserTarget, recommended: true }],
+      estimated_bytes: 256,
+    })
+    const wrapper = mountView()
+    await startScan(wrapper)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Not selected')
+    expect(wrapper.text()).not.toContain('1 selected')
+    expect(wrapper.get('button.variant-accent').text()).toContain('Review 0 selected')
+  })
+
+  it('restates permanent mode as destructive in the confirm dialog (audit F11)', async () => {
+    const wrapper = mountView()
+    await startScan(wrapper)
+    await flushPromises()
+    await wrapper.get('select').setValue('permanent')
+    await wrapper.get('button.variant-accent').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Permanent deletion — cannot be undone')
+    expect(wrapper.text()).toContain('Permanently delete 1 targets — cannot be undone')
+    expect(wrapper.text()).toContain('Destructive')
+  })
+
   it('groups popular-software findings by program and cleanup type', async () => {
     mocks.scan.mockResolvedValueOnce({
       ...scan,

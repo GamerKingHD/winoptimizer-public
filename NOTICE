@@ -46,9 +46,10 @@ Build tooling (not redistributed)
     Microsoft Reciprocal License (MS-RL) and is downloaded at build time.
 
 Vendored sources
-  - tweaks-ideas/christitus is a vendored copy of ChrisTitusTech/winutil,
+  - third_party/winutil is a reduced vendored copy of ChrisTitusTech/winutil,
     Copyright (c) 2022 CT Tech Group LLC, licensed under the MIT License.
-    Its upstream LICENSE is retained alongside the vendored sources.
+    Its upstream LICENSE is retained alongside the vendored sources; see
+    third_party/winutil/PROVENANCE.md for what was kept and removed.
 
 MPL-2.0 components (lightningcss, and historically symphonia in the commercial
 build) are used unmodified; their source is available from their respective

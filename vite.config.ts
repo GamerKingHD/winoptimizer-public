@@ -11,7 +11,9 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     watch: {
-      ignored: ["**/src-tauri/**"],
+      // Cargo writes to the workspace-root target/ (and build scripts to
+      // .build/, dist/); watching them races the linker and crashes with EBUSY.
+      ignored: ["**/src-tauri/**", "**/target/**", "**/.build/**", "**/dist/**"],
     },
   },
   // Persistent build cache: avoids re-transforming unchanged source files.

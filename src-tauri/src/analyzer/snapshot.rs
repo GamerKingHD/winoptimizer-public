@@ -580,7 +580,8 @@ impl SnapshotStore {
             file.write_all(&bytes)
                 .and_then(|_| file.sync_all())
                 .map_err(|error| format!("unable to write disk snapshot: {}", error))?;
-            atomic_replace(&temp, &target)
+            crate::core::filesystem::replace_file_atomically(&temp, &target)
+                .map_err(|error| format!("unable to replace disk snapshot atomically: {}", error))
         })();
 
         if write_result.is_err() {
@@ -957,34 +958,6 @@ fn decode_snapshot(bytes: &[u8]) -> Result<DiskSnapshot, String> {
         return Err("disk snapshot is not a complete usable snapshot".into());
     }
     Ok(snapshot)
-}
-
-fn atomic_replace(source: &Path, target: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
-
-        let mut source_wide: Vec<u16> = source.as_os_str().encode_wide().collect();
-        let mut target_wide: Vec<u16> = target.as_os_str().encode_wide().collect();
-        source_wide.push(0);
-        target_wide.push(0);
-        unsafe {
-            MoveFileExW(
-                PCWSTR(source_wide.as_ptr()),
-                PCWSTR(target_wide.as_ptr()),
-                MOVEFILE_REPLACE_EXISTING,
-            )
-        }
-        .map_err(|error| format!("unable to replace disk snapshot atomically: {}", error))
-    }
-
-    #[cfg(not(windows))]
-    {
-        fs::rename(source, target)
-            .map_err(|error| format!("unable to replace disk snapshot atomically: {}", error))
-    }
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ pub mod analyzer;
 pub mod capabilities;
 pub mod cleaners;
 pub mod core;
+pub mod diagnostics;
 pub mod processes;
 pub mod repair;
 pub mod startup;
@@ -57,6 +58,7 @@ pub struct AppState {
     startup_recovery: OnceLock<std::result::Result<Arc<StartupRecoveryStore>, OperationError>>,
     operation_journal:
         OnceLock<std::result::Result<Arc<OperationJournal>, core::operation::OperationError>>,
+    evidence_store: OnceLock<std::result::Result<Arc<diagnostics::store::EvidenceStore>, String>>,
     pub backup_mgr: Arc<BackupManager>,
     pub filesystem: Arc<dyn FileSystemAdapter>,
     pub adapters: Adapters,
@@ -83,6 +85,17 @@ impl AppState {
                     .map_err(operation_journal_open_error)
             })
             .clone()
+    }
+
+    fn ensure_evidence_store(&self) -> Result<Arc<diagnostics::store::EvidenceStore>> {
+        self.evidence_store
+            .get_or_init(|| {
+                diagnostics::store::EvidenceStore::open_at(&self.runtime.paths.evidence())
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            })
+            .clone()
+            .map_err(core::error::WinOptimizerError::Other)
     }
 
     /// Read retained legacy history when its database already exists.
@@ -233,6 +246,7 @@ pub(crate) mod commands;
 use capabilities::get_capability_manifest;
 use commands::appx::*;
 use commands::cleanup::*;
+use commands::diagnostics::*;
 use commands::disk_analysis::*;
 use commands::elevation::*;
 use commands::environment::*;
@@ -440,6 +454,7 @@ fn create_app_state_with_runtime(runtime: RuntimeContext) -> std::io::Result<Arc
         undo_log: OnceLock::new(),
         startup_recovery: OnceLock::new(),
         operation_journal: OnceLock::new(),
+        evidence_store: OnceLock::new(),
         safe_paths: Arc::new(SafePaths::new()),
         session_id: uuid::Uuid::new_v4().to_string(),
         cancel_flags: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -502,9 +517,6 @@ pub fn run_with_runtime(runtime: RuntimeContext) {
     prepare_app_state(&state);
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_process::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             // Disk Cleaner
@@ -557,6 +569,7 @@ pub fn run_with_runtime(runtime: RuntimeContext) {
             scan_disk_usage,
             cancel_scan,
             cancel_repair,
+            cancel_diagnostics,
             export_disk_usage_json,
             list_disk_children,
             get_disk_entry_details,
@@ -601,6 +614,11 @@ pub fn run_with_runtime(runtime: RuntimeContext) {
             create_repair_plan,
             execute_repair_plan,
             list_repair_actions,
+            // Diagnostics
+            list_diagnostic_probes,
+            list_fact_kinds,
+            collect_diagnostic_evidence,
+            query_evidence_timeline,
             // Transactional Engine
             preview_transaction,
             backup_registry_key_hive,
@@ -731,6 +749,7 @@ mod runtime_context_tests {
     use super::create_app_state_with_runtime;
     use rusqlite::params;
     use std::fs;
+    use std::path::Path;
 
     #[test]
     fn fixture_cleanup_scan_uses_only_fixture_filesystem() {
@@ -761,10 +780,45 @@ mod runtime_context_tests {
     #[test]
     fn fixture_app_state_keeps_durable_stores_under_fixture_root() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("winoptimizer-fixture");
-        let source = directory.path().join("source.txt");
+        assert_fixture_stores_under(directory.path());
+    }
+
+    /// The same check with the base directory given by its 8.3 short name,
+    /// as GitHub's Windows runners report their temp directory.
+    #[cfg(windows)]
+    #[test]
+    fn fixture_app_state_accepts_a_short_name_root() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let directory = tempfile::tempdir().unwrap();
+        let long_base = directory.path().join("winoptimizer long base directory");
+        fs::create_dir_all(&long_base).unwrap();
+        let mut wide: Vec<u16> = long_base.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let mut buffer = vec![0u16; 1024];
+        let length =
+            unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buffer)) } as usize;
+        let short_base = std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
+        if length == 0 || length > buffer.len() || short_base == long_base {
+            eprintln!("8.3 short names are not available on this volume; skipping");
+            return;
+        }
+        assert_fixture_stores_under(&short_base);
+    }
+
+    fn assert_fixture_stores_under(base: &Path) {
+        let root = base.join("winoptimizer-fixture");
+        let source = base.join("source.txt");
         fs::write(&source, b"fixture backup").unwrap();
 
+        // The runtime canonicalizes the fixture root, so a root given by its
+        // 8.3 short name (GitHub's Windows runners report RUNNER~1) comes back
+        // in long form.  Compare every store against the root as the runtime
+        // spells it.
+        fs::create_dir_all(&root).unwrap();
+        let root = RuntimeContext::fixture(&root).data_root().to_path_buf();
         let legacy_path = root.join("undo/undo.db");
         fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
         drop(UndoLog::open_at(&legacy_path).unwrap());

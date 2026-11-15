@@ -49,6 +49,11 @@ impl AppPaths {
         self.data_root.join("undo").join("undo.db")
     }
 
+    /// Canonical path for the read-only diagnostics evidence store.
+    pub fn evidence(&self) -> PathBuf {
+        self.data_root.join("evidence").join("evidence.db")
+    }
+
     /// Canonical path for current Startup Manager recovery records.
     pub fn startup_recovery(&self) -> PathBuf {
         self.data_root.join("startup").join("recovery.db")

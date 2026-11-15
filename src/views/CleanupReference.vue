@@ -213,8 +213,10 @@ async function runScan() {
     const result = await scanCleanupTargets()
     scan.value = result
     expandedCategories.value = new Set()
+    // Only clearly-safe low-risk recommendations start selected. Everything
+    // else must be chosen explicitly (audit F03).
     selected.value = new Set(
-      result.targets.filter(target => target.recommended).map(target => target.target_id)
+      result.targets.filter(target => target.recommended && target.risk === 'low').map(target => target.target_id)
     )
   } catch (value) {
     error.value = failureMessage(value)
@@ -372,7 +374,7 @@ async function cancelRunningCleanup() {
             {{ formatBytes(scan.estimated_bytes) }} available
           </p>
           <p class="selection-help">
-            Recommended files are selected. Choose whole categories, or review individual files when needed.
+            Only low-risk recommended files start selected. Review other categories and choose files yourself before cleaning.
           </p>
         </div>
         <time :datetime="scan.scanned_at">Scanned {{ new Date(scan.scanned_at).toLocaleString() }}</time>
@@ -534,6 +536,11 @@ async function cancelRunningCleanup() {
 
     <BaseCard v-if="execution" class="result-card" aria-live="polite">
       <h2>Measured cleanup result</h2>
+      <p class="result-summary" role="status">
+        {{ execution.measured_disk_space_delta != null
+          ? `Freed about ${formatBytes(execution.measured_disk_space_delta)}.`
+          : `Could not measure the exact space freed. ${execution.result.changed} file${execution.result.changed === 1 ? ' was' : 's were'} removed${execution.result.skipped ? `, ${execution.result.skipped} skipped (skipped files are still on disk)` : ''}.` }}
+      </p>
       <dl class="result-grid">
         <div><dt>Requested</dt><dd>{{ execution.result.requested }}</dd></div>
         <div><dt>Removed</dt><dd>{{ execution.result.changed }}</dd></div>
@@ -569,14 +576,18 @@ async function cancelRunningCleanup() {
       :description="deletionMode === 'permanent'
         ? 'Files may have changed since this preview. Changed targets will be skipped. This is permanent deletion and exact undo is unavailable.'
         : 'Files may have changed since this preview. Changed targets will be skipped. Selected files will be moved to the Recycle Bin; exact WinOptimizer undo is unavailable.'"
-      :items="selectedTargets.map(target => ({
-        label: target.resource_id,
-        value: formatBytes(target.size_bytes),
-        risk: target.risk === 'critical' ? 'high' : target.risk,
-      }))"
-      :confirm-label="deletionMode === 'permanent' ? `Permanently delete ${selectedTargets.length} targets` : `Move ${selectedTargets.length} targets to Recycle Bin`"
+      :items="[
+        { label: 'Deletion mode', value: deletionMode === 'permanent' ? 'Permanent deletion — cannot be undone' : 'Move to Recycle Bin — recoverable from the Recycle Bin', risk: deletionMode === 'permanent' ? 'high' : 'info' },
+        { label: 'Undo in WinOptimizer', value: 'Unavailable for cleanup', risk: 'high' },
+        ...selectedTargets.map(target => ({
+          label: target.resource_id,
+          value: formatBytes(target.size_bytes),
+          risk: target.risk === 'critical' ? 'high' as const : target.risk,
+        })),
+      ]"
+      :confirm-label="deletionMode === 'permanent' ? `Permanently delete ${selectedTargets.length} targets — cannot be undone` : `Move ${selectedTargets.length} targets to Recycle Bin`"
       cancel-label="Keep files"
-      variant="warning"
+      :variant="deletionMode === 'permanent' ? 'danger' : 'warning'"
       :loading="executing"
       @confirm="confirmCleanup"
       @cancel="showConfirmation = false"

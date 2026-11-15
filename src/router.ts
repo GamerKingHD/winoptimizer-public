@@ -47,7 +47,7 @@ const routes = [
     path: '/settings',
     name: 'Settings',
     component: prefetchable(() => import('./views/Settings.vue')),
-    meta: { title: 'System & History', subtitle: 'Open system details or review recorded changes', category: 'Overview', requiresAdmin: false, risk: 'low', mutatesSystem: false, commonTool: true },
+    meta: { title: 'Settings', subtitle: 'App settings, system details, and links to History & Privacy', category: 'Overview', requiresAdmin: false, risk: 'low', mutatesSystem: false, commonTool: true },
   },
   {
     path: '/privacy',
@@ -60,6 +60,12 @@ const routes = [
     name: 'RepairCenter',
     component: prefetchable(() => import('./views/RepairCenter.vue')),
     meta: { title: 'Repair Center', subtitle: 'Guided Windows repair workflows', category: 'Repair', requiresAdmin: true, risk: 'medium', mutatesSystem: true, commonTool: true },
+  },
+  {
+    path: '/diagnostics',
+    name: 'DiagnosticsTimeline',
+    component: prefetchable(() => import('./views/DiagnosticsTimeline.vue')),
+    meta: { title: 'Diagnostics Timeline', subtitle: 'What Windows recorded about recent problems', category: 'Repair', requiresAdmin: false, risk: 'low', mutatesSystem: false, commonTool: false },
   },
   {
     path: '/startup-manager',

@@ -201,8 +201,10 @@ async function loadPresets(force = false) {
   loading.value = true
   try {
     presets.value = await listTweakPresets()
+    // Presets start with nothing ticked: a preset is a bundle, and the user
+    // must choose its parts explicitly (audit F13).
     presetSelections.value = Object.fromEntries(
-      presets.value.map(preset => [preset.id, [...preset.target_ids]]),
+      presets.value.map(preset => [preset.id, [] as string[]]),
     )
     loadedTabs.value.add('presets')
     feedback.value = null
@@ -315,7 +317,7 @@ async function reviewPreset(preset: TweakPreset) {
 }
 
 function togglePresetTarget(preset: TweakPreset, targetId: string) {
-  const current = new Set(presetSelections.value[preset.id] ?? preset.target_ids)
+  const current = new Set(presetSelections.value[preset.id] ?? [])
   if (current.has(targetId)) current.delete(targetId)
   else current.add(targetId)
   presetSelections.value = {
@@ -383,6 +385,10 @@ async function onConfirmPreset() {
       v-if="activeTab === 'performance'"
       message="Performance changes are optional experiments; WinOptimizer does not assume they make every machine faster."
     />
+    <p class="tweak-glossary" role="note">
+      Switches do not change anything straight away — each one opens a review first, and nothing is applied until you confirm.
+      Labels in plain words: “Experimental” means undo may only partly work; “Native validation pending” means it has not yet been proven on real Windows PCs; “Conditional support” means it only helps on some PCs. If you are unsure, leave it off.
+    </p>
 
     <div v-if="activeTab === 'presets'" class="tab-content">
       <div class="toolbar">
@@ -731,6 +737,17 @@ async function onConfirmPreset() {
 
 .tweaks-tabs {
   margin-bottom: var(--space-4);
+}
+
+.tweak-glossary {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
 }
 
 .tab-content {

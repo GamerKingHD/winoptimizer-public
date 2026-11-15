@@ -17,7 +17,7 @@ release. Report issues against the released version instead.
 Requirements:
 
 - Windows 10/11 x64
-- Node.js `>=20 <21` and npm `>=10 <12` (see `.nvmrc`)
+- Node.js `^26.12.1` or `^24.22.1` and npm `>=10 <12` (see `.nvmrc`)
 - The Rust toolchain pinned by `rust-toolchain.toml` (rustup installs it
   automatically)
 
@@ -47,7 +47,7 @@ npm test                               # vitest
 - `src/` — Vue 3 + TypeScript frontend
 - `src-tauri/` — Rust application (Tauri v2)
 - `scripts/` — boundary audit and artifact verification
-- `tweaks-ideas/` — vendored third-party tweak catalogue (MIT)
+- `third_party/` — vendored third-party tweak catalogue (MIT)
 
 ## Licensing
 

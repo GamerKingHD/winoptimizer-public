@@ -1,5 +1,6 @@
 pub(crate) mod appx;
 pub(crate) mod cleanup;
+pub(crate) mod diagnostics;
 pub(crate) mod disk_analysis;
 pub(crate) mod elevation;
 pub(crate) mod environment;

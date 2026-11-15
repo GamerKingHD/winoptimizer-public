@@ -112,7 +112,7 @@ void loadSupportingData()
           <h2 id="scan-title">{{ scanStore.totalScannableBytes ? scanStore.formatBytes(scanStore.totalScannableBytes) : 'No findings yet' }}</h2>
           <p>{{ scanStore.totalScannableBytes ? 'Potential cleanup findings are ready for review.' : 'Run a storage scan to create a reviewed list of findings.' }}</p>
         </div>
-        <BaseButton variant="secondary" size="sm" @click="router.push('/disk-cleaner')">Review scan</BaseButton>
+        <BaseButton variant="secondary" size="sm" @click="router.push('/disk-cleaner')">{{ scanStore.totalScannableBytes ? 'Review scan' : 'Run a scan' }}</BaseButton>
       </section>
 
       <section class="home-section" aria-labelledby="changes-title">

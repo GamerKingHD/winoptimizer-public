@@ -388,6 +388,37 @@ fn identity(path: &Path) -> io::Result<FileIdentity> {
     })
 }
 
+/// Replace `target` with `source` in one step, overwriting an existing `target`.
+///
+/// Windows uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` and other platforms
+/// `rename`. The error text is the OS error only; callers add their own context.
+/// Writers that must preserve the target's ACL or metadata (the hosts file) use
+/// `ReplaceFileW` instead and do not call this.
+pub fn replace_file_atomically(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+
+        let mut source_wide: Vec<u16> = source.as_os_str().encode_wide().collect();
+        let mut target_wide: Vec<u16> = target.as_os_str().encode_wide().collect();
+        source_wide.push(0);
+        target_wide.push(0);
+        unsafe {
+            MoveFileExW(
+                PCWSTR(source_wide.as_ptr()),
+                PCWSTR(target_wide.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING,
+            )
+        }
+        .map_err(|error| io::Error::other(error.to_string()))
+    }
+
+    #[cfg(not(windows))]
+    {
+        fs::rename(source, target)
+    }
+}
+
 fn invalid_path(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -650,5 +681,71 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert!(listed.iter().all(|path| path.starts_with(adapter.root())));
         assert!(NativeFileSystem.metadata(&root.join("item")).is_ok());
+    }
+
+    #[test]
+    fn replace_file_atomically_overwrites_an_existing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.bin");
+        let staged = dir.path().join("staged.tmp");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+
+        replace_file_atomically(&staged, &target).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!staged.exists(), "the staged file is consumed");
+    }
+
+    #[test]
+    fn replace_file_atomically_creates_a_missing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.bin");
+        let staged = dir.path().join("staged.tmp");
+        fs::write(&staged, b"first").unwrap();
+
+        replace_file_atomically(&staged, &target).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+    }
+
+    #[test]
+    fn replace_file_atomically_fails_and_leaves_the_target_when_the_source_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.bin");
+        fs::write(&target, b"keep").unwrap();
+
+        assert!(replace_file_atomically(&dir.path().join("absent.tmp"), &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_file_atomically_keeps_target_and_source_when_the_target_is_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.bin");
+        let staged = dir.path().join("staged.tmp");
+        fs::write(&target, b"keep").unwrap();
+        fs::write(&staged, b"new").unwrap();
+
+        // A handle opened without FILE_SHARE_DELETE makes MoveFileExW fail with
+        // a sharing violation, the same way a concurrent reader would.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&target)
+            .unwrap();
+        let error = replace_file_atomically(&staged, &target).unwrap_err();
+        assert!(!error.to_string().is_empty());
+        drop(lock);
+
+        assert_eq!(fs::read(&target).unwrap(), b"keep", "target is untouched");
+        assert_eq!(
+            fs::read(&staged).unwrap(),
+            b"new",
+            "staged data survives for cleanup"
+        );
     }
 }

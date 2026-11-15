@@ -10,7 +10,7 @@ const props = defineProps<{
 
 const route = useRoute()
 const router = useRouter()
-const toolPaths = new Set(['/process-manager', '/repair-center', '/network', '/hosts-editor', '/env-vars', '/appx-manager'])
+const toolPaths = new Set(['/process-manager', '/repair-center', '/diagnostics', '/network', '/hosts-editor', '/env-vars', '/appx-manager'])
 const showToolsBack = computed(() => toolPaths.has(route.path))
 </script>
 

@@ -18,6 +18,19 @@ describe('feedback utils', () => {
     expect(errorMessage(42)).toBe('The action failed. No additional details were returned.')
   })
 
+  it('never leaks raw IPC/runtime errors to the user (audit F19)', () => {
+    const raw = "Cannot read properties of undefined (reading 'invoke')"
+    expect(errorMessage(raw)).not.toContain('invoke')
+    expect(errorMessage(new Error(raw))).not.toContain('Cannot read properties')
+    expect(errorMessage(raw)).toContain('nothing was changed')
+  })
+
+  it('prefers human_message and maps known operation codes (audit F19)', () => {
+    expect(errorMessage({ code: 'permission_denied', message: 'os error 5', human_message: 'Windows said no.' })).toBe('Windows said no.')
+    expect(errorMessage({ code: 'permission_denied', message: 'os error 5' })).toContain('not changed')
+    expect(errorMessage({ code: 'target_changed_since_preview', message: 'changed' })).toContain('skipped to be safe')
+  })
+
   it('failure builds ActionFeedback with error type', () => {
     const fb = failure('Title', 'details')
     expect(fb).toEqual({ type: 'error', title: 'Title', message: 'details' })

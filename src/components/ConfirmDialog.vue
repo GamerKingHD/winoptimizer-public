@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import type { OperationPlan } from '../api/operation'
 import BaseButton from './BaseButton.vue'
 import BaseBadge from './BaseBadge.vue'
@@ -124,6 +124,13 @@ function onCancel() {
   emit('update:open', false)
 }
 
+const needsElevation = computed(() =>
+  Boolean(props.operationPlan?.requires_elevation
+    || props.operationPlan?.descriptor?.privilege === 'administrator'
+    || props.items?.some(item => item.label === 'Administrator' && item.value === 'Required')))
+const hasHighRisk = computed(() =>
+  props.variant === 'danger' || Boolean(props.items?.some(item => item.risk === 'high')))
+
 function riskVariant(risk?: string) {
   switch (risk) {
     case 'low': return 'success'
@@ -174,6 +181,13 @@ function riskVariant(risk?: string) {
 
           <!-- Description -->
           <p v-if="description" class="modal-description">{{ description }}</p>
+
+          <p v-if="needsElevation" class="modal-notice" role="note">
+            Windows will ask for administrator approval and WinOptimizer may restart to finish this exact plan. Nothing changes until you approve there, and the result will be recorded in History.
+          </p>
+          <p v-if="hasHighRisk" class="modal-notice" role="note">
+            High risk here means the change cannot be automatically undone, or could stop something you use from working. Check each high-risk line before confirming.
+          </p>
 
           <OperationSafetySummary
             v-if="operationPlan"
@@ -309,6 +323,17 @@ function riskVariant(risk?: string) {
   line-height: var(--leading-relaxed);
 }
 
+.modal-notice {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: var(--leading-relaxed);
+}
+
 /* Items list */
 .modal-items {
   display: flex;
@@ -351,9 +376,8 @@ function riskVariant(risk?: string) {
   font-size: var(--text-xs);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Actions */

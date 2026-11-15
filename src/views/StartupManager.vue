@@ -417,14 +417,14 @@ async function toggleProgram(prog: StartupProgram) {
       kind: 'program',
       title: `${enabling ? 'Enable' : 'Disable'} Startup Program?`,
       description: enabling
-        ? 'Review the exact saved startup entry. WinOptimizer restores it only if the recovery record is still current, verifies re-enumeration, and completes the original recovery record.'
-        : 'Review the exact confirmed startup entry. WinOptimizer rejects it if the entry changes before execution, verifies removal, and records recovery in History.',
+        ? 'This will make the program run again when you sign in. Check the name and command below — nothing changes until you confirm.'
+        : 'This will stop the program running when you sign in. It does not uninstall it, and you can turn it back on from History & Undo or here.',
       confirmLabel: enabling ? 'Enable Program' : 'Disable Program',
       items: [
         { label: prog.name, value: prog.location, risk: plan.descriptor.risk === 'critical' ? 'high' : plan.descriptor.risk },
         { label: 'Command', value: prog.command, risk: 'info' },
         { label: 'Administrator', value: plan.requires_elevation ? 'Required' : 'Not required', risk: plan.requires_elevation ? 'medium' : 'low' },
-        { label: 'Recovery', value: enabling ? 'Original recovery record will be completed after verification' : 'Exact original entry is recorded before the change', risk: 'info' },
+        { label: 'Recovery', value: enabling ? 'This completes the undo of the earlier disable' : 'You can undo this in History & Undo', risk: 'info' },
       ],
       run: () => applyProgramToggle(prog, plan),
     }
@@ -575,11 +575,11 @@ async function reviewSelectedServiceChanges() {
       description: `Only the ${selectedServiceTargets.value.length} selected service target${selectedServiceTargets.value.length === 1 ? '' : 's'} will be previewed.${communityWarning}`,
       confirmLabel: 'Review Service Changes',
       items: [
-        { label: 'Selected services', value: String(plan.targets.length), risk: 'high' },
+        { label: 'Recovery', value: 'These service changes cannot be automatically undone. Check every name below.', risk: 'high' },
+        ...plan.targets.map(target => ({ label: target.description || target.target_id, value: target.target_id, risk: 'high' as const })),
         { label: 'Guidance scope', value: 'Windows 10/11 desktop; conditional recommendations', risk: 'info' },
         { label: 'Administrator', value: 'Required', risk: 'medium' },
-        { label: 'Verification', value: 'Each selected service is re-read from Service Control Manager', risk: 'info' },
-        { label: 'Recovery', value: 'Exact dependent-service restoration is not available yet', risk: 'high' },
+        { label: 'Verification', value: 'Each selected service is checked again after the change', risk: 'info' },
       ],
       run: () => applyServicesGuidancePlan(plan),
     }
@@ -689,11 +689,11 @@ async function reviewSelectedTaskChanges() {
       description: `Only the ${selectedTaskTargets.value.length} selected task${selectedTaskTargets.value.length === 1 ? '' : 's'} will be previewed.${communityWarning}`,
       confirmLabel: 'Review Task Changes',
       items: [
-        { label: 'Selected tasks', value: String(plan.targets.length), risk: 'high' },
+        { label: 'Recovery', value: 'These task changes cannot be fully automatically undone. Check every name below.', risk: 'high' },
+        ...plan.targets.map(target => ({ label: target.description || target.target_id, value: target.target_id, risk: 'high' as const })),
         { label: 'Guidance scope', value: 'Windows 10/11 desktop; conditional recommendations', risk: 'info' },
         { label: 'Administrator', value: 'Required', risk: 'medium' },
-        { label: 'Verification', value: 'Each selected task is re-read from Task Scheduler', risk: 'info' },
-        { label: 'Recovery', value: 'Full scheduled-task XML restoration is not available yet', risk: 'high' },
+        { label: 'Verification', value: 'Each selected task is checked again after the change', risk: 'info' },
       ],
       run: () => applyScheduledTasksGuidancePlan(plan),
     }

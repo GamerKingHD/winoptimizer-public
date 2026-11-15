@@ -136,7 +136,7 @@ async function confirmMarkSelected() {
 function confirmUnmark(pkg: AppxPackage) {
   void reviewAction(
     { kind: 'unmark', family_name: pkg.family_name },
-    `Remove "${pkg.display_name}" from de-provisioning?`,
+    `Stop removing "${pkg.display_name}" at sign-in?`,
     'Remove from list',
     'warning',
   )
@@ -145,7 +145,7 @@ function confirmUnmark(pkg: AppxPackage) {
 function confirmDisablePolicy() {
   void reviewAction(
     { kind: 'disable_policy' },
-    'Disable AppX de-provisioning policy?',
+    'Stop removing marked apps at sign-in?',
     'Disable policy',
     'danger',
   )
@@ -163,7 +163,7 @@ async function reviewAction(
     const plan = await createAppxPlan(action)
     pendingAction.value = {
       title,
-      description: 'Review the exact policy targets. This Experimental change is verified by registry read-back and may take effect at the next sign-in.',
+      description: 'This does not uninstall anything right now. It tells Windows to remove the marked pre-installed apps at the next sign-in or when a new user profile is created. Check every app below — there is no automatic undo.',
       confirmLabel,
       variant,
       plan,
@@ -355,8 +355,8 @@ function cancelConfirm() {
           risk: 'high'
         })),
         { label: 'Administrator', value: 'Required', risk: 'medium' },
-        { label: 'Undo', value: 'Unavailable while Experimental', risk: 'high' },
-        { label: 'Activation', value: 'Next sign-in or profile creation may be required', risk: 'medium' }
+        { label: 'Undo', value: 'No automatic undo. You would need to reinstall the app, for example from Microsoft Store.', risk: 'high' },
+        { label: 'When it happens', value: 'Not now — at the next sign-in or when a new user profile is created', risk: 'medium' }
       ]"
       :confirm-label="pendingAction.confirmLabel"
       :variant="pendingAction.variant"
