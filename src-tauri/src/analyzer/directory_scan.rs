@@ -199,6 +199,10 @@ pub(crate) fn scan(
     (tree, status, diagnostics)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the recursive walk's shared state borrowed and its scheduling mode explicit"
+)]
 fn scan_directory(
     path: PathBuf,
     name: String,
@@ -453,7 +457,7 @@ fn enumerate_with_handle(
             if name_end > buffer.len() {
                 return Err("directory entry name is outside its batch".into());
             }
-            if offset % 2 != 0 {
+            if !offset.is_multiple_of(2) {
                 return Err("misaligned directory entry".into());
             }
             let name_units = unsafe {
