@@ -1,7 +1,7 @@
 //! Disk usage analyzer - walks a directory tree and returns
 //! a sorted list of directories by size. Used for treemap visualization.
 //!
-//! Uses jwalk (parallel directory iterator) for fast directory iteration.
+//! Windows uses direct NTFS scans when available and batched directory reads otherwise.
 //! Skips known unreadable system dirs.
 //! Follows no symlinks/junctions to avoid loops and cross-volume duplication.
 //!
@@ -36,7 +36,7 @@
 //! volume allocation bitmap after unique DATA and `$MFT` allocation.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::sync::atomic::Ordering;
@@ -90,7 +90,10 @@ impl StorageTier {
             .unwrap_or('C');
         let vol = format!(r"\\.\{}:", drive);
         // Try to detect via the same IOCTL path used in system_info::hardware
-        match detect_seek_penalty_and_bus(&vol) {
+        match detect_seek_penalty_and_bus(
+            &vol,
+            windows::Win32::Storage::FileSystem::FILE_GENERIC_READ.0,
+        ) {
             Some((false, _)) => StorageTier::HDD,
             Some((true, info)) => {
                 if info.contains("NVMe") || info.contains("NVM") {
@@ -100,6 +103,20 @@ impl StorageTier {
                 }
             }
             None => StorageTier::Unknown,
+        }
+    }
+
+    /// Identify HDD roots for session reuse without changing scan scheduling.
+    /// A standard token can query seek penalty even when raw reads are denied.
+    pub(crate) fn watched_drive(self, path: &str) -> Option<char> {
+        let drive = volume_root_drive(path.as_ref())?.to_ascii_uppercase();
+        match self {
+            Self::HDD => Some(drive),
+            Self::Unknown => {
+                let volume = format!(r"\\.\{}:", drive);
+                matches!(detect_seek_penalty_and_bus(&volume, 0), Some((false, _))).then_some(drive)
+            }
+            _ => None,
         }
     }
 
@@ -169,7 +186,7 @@ struct ScanCounters {
 }
 
 /// Query seek penalty and bus-type info for a volume device path.
-fn detect_seek_penalty_and_bus(vol_path: &str) -> Option<(bool, String)> {
+fn detect_seek_penalty_and_bus(vol_path: &str, access: u32) -> Option<(bool, String)> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::*;
     use windows::Win32::Storage::FileSystem::*;
@@ -197,22 +214,12 @@ fn detect_seek_penalty_and_bus(vol_path: &str) -> Option<(bool, String)> {
         incurs_seek_penalty: u8,
     }
 
-    #[repr(C)]
-    struct STORAGE_ADAPTER_DESCRIPTOR {
-        version: u32,
-        size: u32,
-        _max_transfer_length: u32,
-        _physical_bytes: u32,
-        _alignment: u32,
-        _adapter_flags: u32,
-        _adapter_uid: u32,
-        bus_type: i32,
-    }
+    use windows::Win32::System::Ioctl::STORAGE_ADAPTER_DESCRIPTOR;
 
     unsafe {
         let handle = match CreateFileW(
             &HSTRING::from(vol_path),
-            FILE_GENERIC_READ.0,
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
             OPEN_EXISTING,
@@ -266,7 +273,16 @@ fn detect_seek_penalty_and_bus(vol_path: &str) -> Option<(bool, String)> {
 
         let _ = CloseHandle(handle);
 
-        let bt = if bus_ok { adapter_desc.bus_type } else { 0 };
+        if !seek_ok || bytes_returned < 9 {
+            return None;
+        }
+        let bt = if bus_ok
+            && bytes_returned2 as usize > std::mem::offset_of!(STORAGE_ADAPTER_DESCRIPTOR, BusType)
+        {
+            i32::from(adapter_desc.BusType)
+        } else {
+            0
+        };
         let bus_label = match bt {
             BUS_TYPE_NVME => "NVMe".to_string(),
             BUS_TYPE_SATA => "SATA".to_string(),
@@ -430,21 +446,60 @@ pub(crate) fn output_from_tree(
     status: ScanStatus,
     engine: ScanEngine,
     source: DiskScanSource,
+    diagnostics: DiskDiagnostics,
+    metadata: crate::analyzer::snapshot::SnapshotMetadata,
+) -> ScanOutput {
+    let files = tree.file_count as usize;
+    output_from_hierarchy(
+        tree,
+        files + files / 4,
+        status,
+        engine,
+        source,
+        diagnostics,
+        metadata,
+        |mut node, _, _| {
+            let children = std::mem::take(&mut node.children);
+            (node, children)
+        },
+    )
+}
+
+/// Consume each node in preorder. MFT scans can supply record indices directly
+/// without allocating a second, fully populated tree before flattening it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn output_from_hierarchy<T>(
+    tree: T,
+    capacity: usize,
+    status: ScanStatus,
+    engine: ScanEngine,
+    source: DiskScanSource,
     mut diagnostics: DiskDiagnostics,
     mut metadata: crate::analyzer::snapshot::SnapshotMetadata,
+    mut expand: impl FnMut(T, &str, u32) -> (TreeDiskNode, Vec<T>),
 ) -> ScanOutput {
     let snapshot_id = uuid::Uuid::new_v4().to_string();
-    let mut nodes = Vec::new();
-    let mut details = Vec::new();
-    let mut seen_file_ids = HashMap::<u64, u64>::new();
+    let mut nodes = Vec::with_capacity(capacity);
+    let mut details = Vec::with_capacity(if engine == ScanEngine::NtfsMft {
+        capacity
+    } else {
+        0
+    });
+    let mut seen_file_ids = HashSet::with_capacity(if engine == ScanEngine::NtfsMft {
+        capacity / 8
+    } else {
+        capacity
+    });
     let aggregate = append_flat_node(
-        &tree,
+        tree,
         None,
-        &tree.path,
         &snapshot_id,
         &mut nodes,
         &mut details,
         &mut seen_file_ids,
+        &mut expand,
+        "",
+        1,
     );
 
     diagnostics.source = source;
@@ -464,20 +519,7 @@ pub(crate) fn output_from_tree(
         stream_count: aggregate.stream_count,
         hard_link_count: aggregate.hard_link_count,
     };
-    let root = nodes.first().cloned().unwrap_or(DiskNode {
-        id: 0,
-        parent_id: None,
-        name: tree.name.clone(),
-        is_directory: true,
-        has_children: false,
-        logical_size_bytes: 0,
-        allocated_size_bytes: 0,
-        unique_allocated_size_bytes: 0,
-        file_count: 0,
-        directory_count: 1,
-        flags: 0,
-        shared_alias: false,
-    });
+    let root = nodes[0].clone();
     let snapshot = crate::analyzer::snapshot::DiskSnapshot {
         snapshot_id: snapshot_id.clone(),
         metadata,
@@ -510,28 +552,27 @@ struct FlatAggregate {
     hard_link_count: u64,
 }
 
-fn append_flat_node(
-    tree: &TreeDiskNode,
+#[allow(clippy::too_many_arguments)]
+fn append_flat_node<T>(
+    item: T,
     parent_id: Option<u64>,
-    parent_path: &str,
     snapshot_id: &str,
     nodes: &mut Vec<DiskNode>,
     details: &mut Vec<crate::analyzer::snapshot::DiskEntryDetails>,
-    seen_file_ids: &mut HashMap<u64, u64>,
+    seen_file_ids: &mut HashSet<u64>,
+    expand: &mut impl FnMut(T, &str, u32) -> (TreeDiskNode, Vec<T>),
+    parent_path: &str,
+    depth: u32,
 ) -> FlatAggregate {
+    let (tree, children) = expand(item, parent_path, depth);
     let id = nodes.len() as u64;
-    let path = if parent_id.is_none() {
-        parent_path.to_string()
-    } else {
-        format!("{}\\{}", parent_path.trim_end_matches('\\'), tree.name)
-    };
     let node_index = nodes.len();
     nodes.push(DiskNode {
         id,
         parent_id,
-        name: tree.name.clone(),
+        name: tree.name,
         is_directory: tree.is_directory,
-        has_children: !tree.children.is_empty() || tree.is_truncated,
+        has_children: !children.is_empty() || tree.is_truncated,
         logical_size_bytes: 0,
         allocated_size_bytes: 0,
         unique_allocated_size_bytes: 0,
@@ -544,15 +585,17 @@ fn append_flat_node(
     let mut aggregate = FlatAggregate::default();
     if tree.is_directory {
         aggregate.directory_count = 1;
-        for child in &tree.children {
+        for child in children {
             let child_aggregate = append_flat_node(
                 child,
                 Some(id),
-                &path,
                 snapshot_id,
                 nodes,
                 details,
                 seen_file_ids,
+                expand,
+                &tree.path,
+                depth + 1,
             );
             aggregate.logical_size_bytes = aggregate
                 .logical_size_bytes
@@ -578,8 +621,15 @@ fn append_flat_node(
         }
     } else {
         let allocated_size = tree.allocated_size_bytes;
-        let is_primary = if tree.file_id != 0 {
-            seen_file_ids.insert(tree.file_id, id).is_none()
+        // MFT link counts are known after extension merging. Win32 must
+        // still check every ID because directory batches have no link count.
+        let is_primary = if tree.file_id != 0
+            && !tree
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.mft_record_number.is_some() && d.link_count == 1)
+        {
+            seen_file_ids.insert(tree.file_id)
         } else {
             true
         };
@@ -621,11 +671,10 @@ fn append_flat_node(
 
     let detail = tree
         .detail
-        .as_ref()
         .map(|detail| crate::analyzer::snapshot::DiskEntryDetails {
             snapshot_id: snapshot_id.to_string(),
             node_id: id,
-            path: path.clone(),
+            path: tree.path,
             logical_size_bytes: aggregate.logical_size_bytes,
             allocated_size_bytes: aggregate.allocated_size_bytes,
             unique_allocated_size_bytes: aggregate.unique_allocated_size_bytes,
@@ -636,7 +685,7 @@ fn append_flat_node(
             flags: tree.flags,
             reparse_tag: detail.reparse_tag,
             link_count: detail.link_count,
-            streams: detail.streams.clone(),
+            streams: detail.streams,
         });
     if let Some(detail) = detail {
         details.push(detail);
@@ -646,7 +695,7 @@ fn append_flat_node(
 }
 
 /// Scan a directory and return a tree of DiskNodes with sizes.
-/// Uses jwalk for parallel directory iteration.
+/// Windows directory scans use a bounded pool for independent subtrees.
 /// The `cancel_flag` allows the frontend to cancel long scans.
 /// `progress` is incremented occasionally so callers can monitor activity.
 ///
@@ -709,14 +758,18 @@ fn scan_with_cache<P: AsRef<Path>>(
     }
 
     #[cfg(windows)]
-    let _ = tier;
-
-    #[cfg(windows)]
     let mut ntfs_fallback_error = None;
 
     #[cfg(windows)]
     if let Some(drive) = volume_root_drive(&root) {
-        match super::ntfs_mft::scan_volume(drive, max_depth, &cancel_flag, &progress, allow_cache) {
+        match super::ntfs_mft::scan_volume(
+            drive,
+            max_depth,
+            &cancel_flag,
+            &progress,
+            allow_cache,
+            tier,
+        ) {
             Ok(output) => return Ok(output),
             Err(error) => {
                 log::debug!(
@@ -732,7 +785,7 @@ fn scan_with_cache<P: AsRef<Path>>(
     #[cfg(windows)]
     {
         let (root_node, status, mut diagnostics) =
-            super::directory_scan::scan(&root, max_depth, &cancel_flag, &progress);
+            super::directory_scan::scan(&root, max_depth, &cancel_flag, &progress, tier);
         if let Some(error) = ntfs_fallback_error {
             diagnostics.access_denied |= is_access_denied_error(&error);
             diagnostics.messages.insert(

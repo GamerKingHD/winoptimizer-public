@@ -110,6 +110,34 @@ pub(crate) async fn scan_disk_usage(
         format!("Validated {}; starting read-only scan...", path),
     );
 
+    let tier = analyzer::disk_usage::StorageTier::from_mount_point(&path);
+    let watch = if let Some(drive) = tier.watched_drive(&path) {
+        // Release the navigation lock before checking the volume journal.
+        let indexes = state
+            .disk_snapshots
+            .lock()
+            .map(|cache| cache.values().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for index in indexes {
+            if let Some(mut result) = index
+                .watch
+                .as_ref()
+                .and_then(|watch| watch.lookup(&index.snapshot, &path, max_depth))
+            {
+                result.diagnostics.elapsed_ms = command_started.elapsed().as_millis() as u64;
+                let timings = analyzer::disk_usage::DiskTimingDiagnostics {
+                    validation_ms,
+                    scan_ms: scan_started.elapsed().as_millis() as u64,
+                    result_finalization_ms: 0,
+                    index_finalization_ms: 0,
+                };
+                return Ok(finish_scan(&app_handle, result, timings));
+            }
+        }
+        analyzer::volume_watch::VolumeWatch::open(&path, drive, max_depth)
+    } else {
+        None
+    };
     let cancel = {
         let mut flags = state.cancel_flags.lock().unwrap_or_else(|e| e.into_inner());
         let flag = Arc::new(AtomicBool::new(false));
@@ -117,8 +145,6 @@ pub(crate) async fn scan_disk_usage(
         flag
     };
 
-    // Auto-detect storage tier from the mount point path
-    let tier = analyzer::disk_usage::StorageTier::from_mount_point(&path);
     emit_phase(
         &app_handle,
         "disk_usage_scan",
@@ -218,11 +244,10 @@ pub(crate) async fn scan_disk_usage(
         "Updating the in-memory navigation index...",
     );
     let index_finalization_started = Instant::now();
+    let mut index = analyzer::snapshot::DiskSnapshotIndex::from_arc(snapshot);
+    index.watch = watch;
     if let Ok(mut snapshots) = state.disk_snapshots.lock() {
-        snapshots.insert(
-            snapshot_id.clone(),
-            Arc::new(analyzer::snapshot::DiskSnapshotIndex::from_arc(snapshot)),
-        );
+        snapshots.insert(snapshot_id.clone(), Arc::new(index));
         while snapshots.len() > 2 {
             let old_id = snapshots
                 .keys()
@@ -243,6 +268,14 @@ pub(crate) async fn scan_disk_usage(
         index_finalization_ms,
     };
 
+    Ok(finish_scan(&app_handle, result, timings))
+}
+
+fn finish_scan(
+    app_handle: &tauri::AppHandle,
+    result: analyzer::disk_usage::DiskScanResult,
+    timings: analyzer::disk_usage::DiskTimingDiagnostics,
+) -> DiskScanResponse {
     let size = result.summary.allocated_size_bytes;
     let (phase, percent, status_message) = match result.status {
         analyzer::disk_usage::ScanStatus::Complete => (
@@ -279,7 +312,7 @@ pub(crate) async fn scan_disk_usage(
         )
         .ok();
 
-    Ok(DiskScanResponse::from_result(result, timings))
+    DiskScanResponse::from_result(result, timings)
 }
 /// Cancel a long-running scan operation (disk usage or duplicate finder).
 #[tauri::command]
