@@ -38,10 +38,11 @@ const ATTRIBUTE_STANDARD_INFORMATION: u32 = 0x10;
 const ATTRIBUTE_LIST: u32 = 0x20;
 const ATTRIBUTE_FILE_NAME: u32 = 0x30;
 const ATTRIBUTE_DATA: u32 = 0x80;
+const ATTRIBUTE_BITMAP: u32 = 0xb0;
 const ATTRIBUTE_REPARSE_POINT: u32 = 0xc0;
 const ATTRIBUTE_END: u32 = 0xffff_ffff;
 const FILE_REFERENCE_MASK: u64 = 0x0000_ffff_ffff_ffff;
-const MFT_READ_CHUNK: usize = 16 * 1024 * 1024;
+const MFT_READ_CHUNK: usize = 4 * 1024 * 1024;
 
 fn missing_mft_record_is_safe_to_remove(reason_mask: u32) -> bool {
     reason_mask & USN_REASON_FILE_DELETE != 0
@@ -139,7 +140,7 @@ impl ReadOnlyVolume {
 
         let mut starting_lcn = 0i64;
         let mut allocated_clusters = 0u64;
-        let mut buffer = vec![0u8; 1024 * 1024];
+        let mut buffer = vec![0u8; 4 * 1024 * 1024];
         loop {
             let input = StartLcn { starting_lcn };
             let mut returned = 0u32;
@@ -298,8 +299,6 @@ struct MftEntry {
 
 #[derive(Debug, Default)]
 struct ParseStats {
-    files_scanned: u64,
-    directories_scanned: u64,
     skipped_entries: u64,
     parse_errors: u64,
     parse_error_sample: Option<String>,
@@ -307,7 +306,6 @@ struct ParseStats {
     unnamed_sample: Vec<u64>,
     orphaned_entries: u64,
     reparse_points: u64,
-    depth_limited_directories: u64,
 }
 
 struct StreamResult {
@@ -330,6 +328,7 @@ pub(crate) fn scan_volume(
     cancel_flag: &Arc<AtomicBool>,
     progress: &Arc<AtomicU64>,
     allow_cache: bool,
+    tier: super::disk_usage::StorageTier,
 ) -> Result<ScanOutput, String> {
     let volume = ReadOnlyVolume::open(drive)?;
     let volume_data = volume.query_ntfs_data()?;
@@ -390,7 +389,7 @@ pub(crate) fn scan_volume(
     let mut record_zero = vec![0u8; record_size];
     volume.read_exact_at(mft_offset, &mut record_zero)?;
     apply_update_sequence_fixups(&mut record_zero, bytes_per_sector)?;
-    let runs = decode_mft_data_runs(&record_zero, bytes_per_sector)?;
+    let runs = decode_mft_runs(&record_zero, bytes_per_sector, ATTRIBUTE_DATA, 0)?;
 
     if let Some((mut snapshot, saved_usn)) = cached_delta {
         if let Some(current_usn) = identity.last_usn {
@@ -421,8 +420,26 @@ pub(crate) fn scan_volume(
         }
     }
 
-    let stream = stream_mft(
+    // A free tail must not mask a truncated data runlist.
+    let covered = runs
+        .iter()
+        .try_fold(0u64, |sum, run| sum.checked_add(run.clusters))
+        .and_then(|clusters| clusters.checked_mul(bytes_per_cluster));
+    if covered.is_none_or(|bytes| bytes < mft_valid_length) {
+        return Err("NTFS MFT data runs do not cover the valid MFT length".into());
+    }
+    let bitmap = record_bitmap(
         &volume,
+        &record_zero,
+        bytes_per_sector,
+        bytes_per_cluster,
+        mft_valid_length / record_size as u64,
+    );
+    let stream = stream_mft(
+        bitmap.as_deref(),
+        drive,
+        tier,
+        volume_data.VolumeSerialNumber,
         &runs,
         mft_valid_length,
         bytes_per_cluster,
@@ -953,13 +970,7 @@ fn merge_extension_into_base(base: &mut MftEntry, extension: MftEntry) {
             base.links.push(link);
         }
     }
-    if base.name.is_empty() {
-        if let Some(link) = base.links.first() {
-            base.name = link.name.clone();
-            base.parent_record = link.parent_record;
-            base.parent_sequence = link.parent_sequence;
-        }
-    }
+
     base.is_reparse |= extension.is_reparse;
     base.reparse_tag = base.reparse_tag.or(extension.reparse_tag);
     base.link_count = base.links.len() as u32;
@@ -1011,209 +1022,183 @@ fn cancelled_empty_result(
     )
 }
 
+// Record zero's unnamed $BITMAP marks allocated MFT slots, unlike the
+// volume bitmap used for cluster reconciliation. If it cannot be read in
+// full, fall back to inspecting every record.
+fn record_bitmap(
+    volume: &ReadOnlyVolume,
+    zero: &[u8],
+    sector: usize,
+    cluster: u64,
+    records: u64,
+) -> Option<Vec<u8>> {
+    let runs = decode_mft_runs(zero, sector, ATTRIBUTE_BITMAP, records.div_ceil(8)).ok()?;
+    if runs.iter().any(|r| r.lcn.is_none()) {
+        return None;
+    }
+    let len = records.div_ceil(8).div_ceil(cluster).checked_mul(cluster)?;
+    if len > 32 * 1024 * 1024 {
+        return None;
+    }
+    let mut bits = vec![0; len as usize];
+    read_logical_mft_bytes(volume, &runs, cluster, 0, &mut bits).ok()?;
+    // Record zero and the root directory must be allocated.
+    (bits.first()? & 0x21 == 0x21).then_some(bits)
+}
+
+fn allocated_ranges(records: u64, chunk: u64, bitmap: Option<&[u8]>) -> Vec<(u64, u64)> {
+    let mut ranges = Vec::new();
+    let mut start = None;
+    // Keep dense reads contiguous. Discard only whole, empty blocks.
+    let block = chunk.min(512);
+    for first in (0..records).step_by(block as usize) {
+        let end = (first + block).min(records);
+        let empty = bitmap
+            .and_then(|bits| bits.get((first / 8) as usize..end.div_ceil(8) as usize))
+            .is_some_and(|bits| bits.iter().all(|&b| b == 0));
+        if let Some(begin) = start {
+            if empty || end - begin > chunk {
+                ranges.push((begin, first));
+                start = None;
+            }
+        }
+        if !empty && start.is_none() {
+            start = Some(first);
+        }
+    }
+    if let Some(begin) = start {
+        ranges.push((begin, records));
+    }
+    ranges
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stream_mft(
-    volume: &ReadOnlyVolume,
+    bitmap: Option<&[u8]>,
+    drive: char,
+    tier: super::disk_usage::StorageTier,
+    serial: i64,
     runs: &[DataRun],
     mft_valid_length: u64,
     bytes_per_cluster: u64,
     record_size: usize,
     bytes_per_sector: usize,
-    cancel_flag: &Arc<AtomicBool>,
-    progress: &Arc<AtomicU64>,
+    cancel_flag: &AtomicBool,
+    progress: &AtomicU64,
 ) -> Result<StreamResult, String> {
-    let record_count = mft_valid_length / record_size as u64;
-    if record_count == 0 {
-        return Err("NTFS MFT contains no complete records".into());
-    }
-
-    let mut entries = Vec::new();
-    let mut extensions = Vec::new();
-    let mut stats = ParseStats::default();
-    let mut carry = Vec::with_capacity(record_size);
-    let mut record_number = 0u64;
-    let mut logical_remaining = record_count * record_size as u64;
-    let mut complete = true;
-    let chunk_size = MFT_READ_CHUNK - (MFT_READ_CHUNK % record_size);
-    let mut buffer = vec![0u8; chunk_size.max(record_size)];
-
-    for data_run in runs {
-        if logical_remaining == 0 || cancel_flag.load(Ordering::Relaxed) {
-            complete = false;
-            break;
-        }
-
-        let run_bytes = data_run
-            .clusters
-            .checked_mul(bytes_per_cluster)
-            .ok_or_else(|| "NTFS MFT data run length overflowed".to_string())?
-            .min(logical_remaining);
-        let mut run_offset = 0u64;
-
-        while run_offset < run_bytes {
-            if cancel_flag.load(Ordering::Relaxed) {
-                complete = false;
-                break;
-            }
-            let read_len = usize::try_from((run_bytes - run_offset).min(buffer.len() as u64))
-                .map_err(|_| "NTFS MFT chunk is too large".to_string())?;
-            let target = &mut buffer[..read_len];
-
-            if let Some(lcn) = data_run.lcn {
-                let physical_offset = u64::try_from(lcn)
-                    .ok()
-                    .and_then(|cluster| cluster.checked_mul(bytes_per_cluster))
-                    .and_then(|offset| offset.checked_add(run_offset))
-                    .ok_or_else(|| "NTFS MFT physical offset is invalid".to_string())?;
-                volume.read_exact_at(physical_offset, target)?;
-            } else {
-                target.fill(0);
-            }
-
-            process_mft_bytes(
-                target,
-                &mut carry,
-                record_size,
-                bytes_per_sector,
-                bytes_per_cluster,
-                &mut record_number,
-                &mut entries,
-                &mut extensions,
-                &mut stats,
-                progress,
+    use super::disk_usage::StorageTier;
+    let records = mft_valid_length / record_size as u64;
+    let per_chunk = (MFT_READ_CHUNK / record_size).max(1) as u64;
+    let limit = match tier {
+        StorageTier::NVMe | StorageTier::SSD => 4,
+        _ => 1,
+    };
+    let ranges = allocated_ranges(records, per_chunk, bitmap);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get().min(limit))
+        .min(ranges.len())
+        .max(1);
+    let queue = std::sync::atomic::AtomicUsize::new(0);
+    // Each reader owns its synchronous file pointer. Distribute chunks
+    // dynamically because record density varies widely across a volume.
+    let mut parts = std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for _ in 0..workers {
+            jobs.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || {
+                        let reader = ReadOnlyVolume::open(drive)?;
+                        if reader.query_ntfs_data()?.VolumeSerialNumber != serial {
+                            return Err("NTFS volume changed during scan".to_string());
+                        }
+                        let mut parts = Vec::new();
+                        let mut buffer = vec![0; per_chunk as usize * record_size];
+                        while !cancel_flag.load(Ordering::Relaxed) {
+                            let i = queue.fetch_add(1, Ordering::Relaxed);
+                            let Some(&(first, end)) = ranges.get(i) else {
+                                break;
+                            };
+                            let len = (end - first) as usize * record_size;
+                            read_logical_mft_bytes(
+                                &reader,
+                                runs,
+                                bytes_per_cluster,
+                                first * record_size as u64,
+                                &mut buffer[..len],
+                            )?;
+                            let mut part = StreamResult {
+                                entries: Vec::with_capacity((end - first) as usize),
+                                extensions: Vec::new(),
+                                stats: ParseStats::default(),
+                                complete: true,
+                            };
+                            let mut files = 0;
+                            for (i, record) in
+                                buffer[..len].chunks_exact_mut(record_size).enumerate()
+                            {
+                                match parse_record(
+                                    record,
+                                    first + i as u64,
+                                    record_size,
+                                    bytes_per_sector,
+                                    bytes_per_cluster,
+                                ) {
+                                    Ok(Some(entry)) if entry.base_reference != 0 => {
+                                        part.extensions.push(entry)
+                                    }
+                                    Ok(Some(entry)) => {
+                                        files += u64::from(
+                                            !entry.is_directory && !entry.links.is_empty(),
+                                        );
+                                        part.entries.push(entry);
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        part.stats.parse_errors += 1;
+                                        part.stats.parse_error_sample.get_or_insert(error);
+                                    }
+                                }
+                            }
+                            progress.fetch_add(files, Ordering::Relaxed);
+                            parts.push((first, part));
+                        }
+                        Ok(parts)
+                    })
+                    .map_err(|e| e.to_string())?,
             );
-            run_offset += read_len as u64;
-            logical_remaining -= read_len as u64;
         }
-
-        if !complete {
-            break;
+        let mut parts = Vec::new();
+        for job in jobs {
+            parts.extend(job.join().map_err(|_| "MFT reader failed".to_string())??);
         }
+        Ok::<_, String>(parts)
+    })?;
+    parts.sort_unstable_by_key(|p| p.0);
+    let mut result = StreamResult {
+        entries: Vec::with_capacity(parts.iter().map(|(_, p)| p.entries.len()).sum()),
+        extensions: Vec::new(),
+        stats: ParseStats::default(),
+        complete: parts.len() == ranges.len(),
+    };
+    for (_, mut part) in parts {
+        result.entries.append(&mut part.entries);
+        result.extensions.append(&mut part.extensions);
+        result.stats.parse_errors += part.stats.parse_errors;
+        result.stats.parse_error_sample = result
+            .stats
+            .parse_error_sample
+            .or(part.stats.parse_error_sample);
     }
-
-    if logical_remaining != 0 && complete {
-        return Err("NTFS MFT data runs do not cover the valid MFT length".into());
-    }
-
-    if complete && !carry.is_empty() {
-        return Err("NTFS MFT ended with a partial file record".into());
-    }
-
-    Ok(StreamResult {
-        entries,
-        extensions,
-        stats,
-        complete,
-    })
+    result.stats.skipped_entries = result.stats.parse_errors;
+    Ok(result)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn process_mft_bytes(
-    data: &mut [u8],
-    carry: &mut Vec<u8>,
-    record_size: usize,
+fn decode_mft_runs(
+    record: &[u8],
     bytes_per_sector: usize,
-    bytes_per_cluster: u64,
-    record_number: &mut u64,
-    entries: &mut Vec<MftEntry>,
-    extensions: &mut Vec<MftEntry>,
-    stats: &mut ParseStats,
-    progress: &Arc<AtomicU64>,
-) {
-    let mut offset = 0usize;
-
-    if !carry.is_empty() {
-        let needed = record_size - carry.len();
-        let copied = needed.min(data.len());
-        carry.extend_from_slice(&data[..copied]);
-        offset = copied;
-        if carry.len() == record_size {
-            process_record(
-                carry.as_mut_slice(),
-                record_size,
-                bytes_per_sector,
-                bytes_per_cluster,
-                record_number,
-                entries,
-                extensions,
-                stats,
-                progress,
-            );
-            carry.clear();
-        }
-    }
-
-    while offset + record_size <= data.len() {
-        process_record(
-            &mut data[offset..offset + record_size],
-            record_size,
-            bytes_per_sector,
-            bytes_per_cluster,
-            record_number,
-            entries,
-            extensions,
-            stats,
-            progress,
-        );
-        offset += record_size;
-    }
-
-    if offset < data.len() {
-        carry.extend_from_slice(&data[offset..]);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn process_record(
-    record: &mut [u8],
-    record_size: usize,
-    bytes_per_sector: usize,
-    bytes_per_cluster: u64,
-    record_number: &mut u64,
-    entries: &mut Vec<MftEntry>,
-    extensions: &mut Vec<MftEntry>,
-    stats: &mut ParseStats,
-    progress: &Arc<AtomicU64>,
-) {
-    let current_record = *record_number;
-    *record_number = record_number.saturating_add(1);
-
-    match parse_record(
-        record,
-        current_record,
-        record_size,
-        bytes_per_sector,
-        bytes_per_cluster,
-    ) {
-        Ok(Some(entry)) => {
-            if entry.base_reference != 0 {
-                extensions.push(entry);
-            } else {
-                if !entry.is_directory && !entry.links.is_empty() {
-                    stats.files_scanned = stats.files_scanned.saturating_add(1);
-                    progress.fetch_add(1, Ordering::Relaxed);
-                }
-                if entry.is_directory && !entry.links.is_empty() {
-                    stats.directories_scanned = stats.directories_scanned.saturating_add(1);
-                }
-                if entry.is_reparse {
-                    stats.reparse_points = stats.reparse_points.saturating_add(1);
-                }
-                entries.push(entry);
-            }
-        }
-        Ok(None) => {}
-        Err(error) => {
-            stats.skipped_entries = stats.skipped_entries.saturating_add(1);
-            stats.parse_errors = stats.parse_errors.saturating_add(1);
-            if stats.parse_error_sample.is_none() {
-                stats.parse_error_sample = Some(error);
-            }
-        }
-    }
-}
-
-fn decode_mft_data_runs(record: &[u8], bytes_per_sector: usize) -> Result<Vec<DataRun>, String> {
+    kind: u32,
+    required_len: u64,
+) -> Result<Vec<DataRun>, String> {
     if record.get(0..4) != Some(&b"FILE"[..]) {
         return Err("NTFS MFT record 0 has an invalid signature".into());
     }
@@ -1239,7 +1224,17 @@ fn decode_mft_data_runs(record: &[u8], bytes_per_sector: usize) -> Result<Vec<Da
 
         let nonresident = record[offset + 8] != 0;
         let name_length = record[offset + 9];
-        if attribute_type == ATTRIBUTE_DATA && nonresident && name_length == 0 {
+        if attribute_type == kind && nonresident && name_length == 0 {
+            if attribute_length < 64
+                || (kind == ATTRIBUTE_BITMAP && read_u16(record, offset + 12)? != 0)
+            {
+                return Err("Invalid or unsupported MFT stream header".into());
+            }
+            if read_u64(record, offset + 48)? < required_len
+                || read_u64(record, offset + 56)? < required_len
+            {
+                return Err("NTFS MFT stream is shorter than required".into());
+            }
             let lowest_vcn = read_u64(record, offset + 16)?;
             if lowest_vcn != 0 {
                 offset += attribute_length;
@@ -1249,7 +1244,7 @@ fn decode_mft_data_runs(record: &[u8], bytes_per_sector: usize) -> Result<Vec<Da
             let runlist_start = offset
                 .checked_add(runlist_offset)
                 .ok_or_else(|| "NTFS MFT runlist offset overflowed".to_string())?;
-            if runlist_start >= offset + attribute_length {
+            if runlist_offset < 64 || runlist_start >= offset + attribute_length {
                 return Err("NTFS MFT data runlist is outside its attribute".into());
             }
             return decode_runlist(
@@ -1340,8 +1335,8 @@ fn parse_record(
 
     let mut offset = first_attribute;
     let mut file_attributes = 0u32;
-    let mut links = Vec::new();
-    let mut streams: Vec<DiskStreamDetails> = Vec::new();
+    let mut links = Vec::with_capacity(1);
+    let mut streams: Vec<DiskStreamDetails> = Vec::with_capacity(1);
     let mut attribute_list_references = Vec::new();
     let mut reparse_tag = None;
 
@@ -1407,10 +1402,7 @@ fn parse_record(
                         if name_end > value.len() {
                             return Err("NTFS file name extends beyond its attribute".into());
                         }
-                        let name_units = (0..file_name_length)
-                            .map(|index| read_u16(value, name_start + index * 2))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let name = String::from_utf16_lossy(&name_units);
+                        let name = read_utf16_name(value, name_start, file_name_length)?;
                         let reference = read_u64(value, 0)?;
                         links.push(FileLink {
                             parent_record: reference & FILE_REFERENCE_MASK,
@@ -1455,10 +1447,7 @@ fn parse_record(
 
     let is_directory =
         flags & FILE_RECORD_DIRECTORY != 0 || file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-    let (parent_record, parent_sequence, name) = links
-        .first()
-        .map(|link| (link.parent_record, link.parent_sequence, link.name.clone()))
-        .unwrap_or_default();
+    // The chosen name and parent are assigned after merging extension links.
     // The top-level logical size is the ordinary file length: select the
     // unnamed DATA stream's full length across attribute-list segments, while
     // retaining named stream lengths in the per-entry stream details.
@@ -1471,9 +1460,9 @@ fn parse_record(
         record_number,
         base_reference,
         sequence,
-        parent_record,
-        parent_sequence,
-        name,
+        parent_record: 0,
+        parent_sequence: 0,
+        name: String::new(),
         links,
         size_bytes,
         allocated_size_bytes,
@@ -1594,9 +1583,10 @@ fn read_utf16_name(data: &[u8], offset: usize, length: usize) -> Result<String, 
         .ok_or_else(|| "NTFS name extends beyond its attribute".to_string())?;
     let units = bytes
         .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect::<Vec<_>>();
-    Ok(String::from_utf16_lossy(&units))
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]));
+    let mut name = String::with_capacity(length);
+    name.extend(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+    Ok(name)
 }
 
 fn apply_update_sequence_fixups(record: &mut [u8], bytes_per_sector: usize) -> Result<(), String> {
@@ -1640,13 +1630,10 @@ fn build_tree(
     mut stats: ParseStats,
     identity: SnapshotIdentity,
 ) -> Result<ScanOutput, String> {
-    let mut by_record = HashMap::with_capacity(entries.len());
-    for (index, entry) in entries.iter().enumerate() {
-        by_record.insert(entry.record_number, index);
-    }
+    // Ordered reader partitions keep base records sorted even on sparse MFTs.
     for extension in extensions {
         let base_record = extension.base_reference & FILE_REFERENCE_MASK;
-        if let Some(base_index) = by_record.get(&base_record).copied() {
+        if let Ok(base_index) = entries.binary_search_by_key(&base_record, |e| e.record_number) {
             // The base record's ATTRIBUTE_LIST can itself be nonresident. In
             // that case the reference list is not available from the record
             // parser, but the extension's base reference is authoritative.
@@ -1672,7 +1659,7 @@ fn build_tree(
             entry.links.retain(|link| link.namespace != 2);
         }
     }
-    let mut linked_entries = Vec::new();
+    let mut linked_entries = Vec::with_capacity(entries.iter().map(|e| e.links.len().max(1)).sum());
     let mut unnamed_entries = 0u64;
     for entry in entries {
         if entry.links.is_empty() {
@@ -1687,45 +1674,37 @@ fn build_tree(
             continue;
         }
 
-        let link_count = entry.links.len() as u32;
-        let streams = entry.streams.clone();
-        let allocated_size_bytes = entry.allocated_size_bytes;
-        let attribute_list_references = entry.attribute_list_references.clone();
-        let reparse_tag = entry.reparse_tag;
-        for link in entry.links {
-            linked_entries.push(MftEntry {
-                record_number: entry.record_number,
-                base_reference: 0,
-                sequence: entry.sequence,
-                parent_record: link.parent_record,
-                parent_sequence: link.parent_sequence,
-                name: link.name,
-                links: Vec::new(),
-                size_bytes: entry.size_bytes.max(link.size_bytes),
-                allocated_size_bytes,
-                streams: streams.clone(),
-                attribute_list_references: attribute_list_references.clone(),
-                reparse_tag,
-                link_count,
-                is_directory: entry.is_directory,
-                is_reparse: entry.is_reparse,
-            });
+        let mut entry = entry;
+        entry.attribute_list_references = Vec::new();
+        entry.link_count = entry.links.len() as u32;
+        let mut links = std::mem::take(&mut entry.links).into_iter();
+        let size = entry.size_bytes;
+        while let Some(link) = links.next() {
+            entry.parent_record = link.parent_record;
+            entry.parent_sequence = link.parent_sequence;
+            entry.name = link.name;
+            entry.size_bytes = size.max(link.size_bytes);
+            if links.len() == 0 {
+                linked_entries.push(entry);
+                break;
+            }
+            linked_entries.push(entry.clone());
         }
     }
     stats.skipped_entries = stats.skipped_entries.saturating_add(unnamed_entries);
     stats.unnamed_entries = unnamed_entries;
     entries = linked_entries;
-    stats.files_scanned = entries.iter().filter(|entry| !entry.is_directory).count() as u64;
-    stats.directories_scanned = entries.iter().filter(|entry| entry.is_directory).count() as u64;
     stats.reparse_points = entries.iter().filter(|entry| entry.is_reparse).count() as u64;
 
     let root_index = entries
         .iter()
         .position(|entry| entry.record_number == 5 && entry.is_directory)
         .ok_or_else(|| "NTFS MFT root directory record was not found".to_string())?;
-    let mut by_record = HashMap::with_capacity(entries.len());
+    let mut by_record = HashMap::with_capacity(entries.len() / 6);
     for (index, entry) in entries.iter().enumerate() {
-        by_record.insert(entry.record_number, index);
+        if entry.is_directory {
+            by_record.insert(entry.record_number, index);
+        }
     }
 
     let mut parent_indices = vec![None; entries.len()];
@@ -1739,7 +1718,8 @@ fn build_tree(
                 && entries[*parent_index].is_directory
                 && (entries[index].parent_sequence == 0
                     || entries[*parent_index].sequence == entries[index].parent_sequence)
-                && !would_create_cycle(index, *parent_index, &parent_indices)
+                && (!entries[index].is_directory
+                    || !would_create_cycle(index, *parent_index, &parent_indices))
         });
 
         if let Some(parent_index) = valid_parent {
@@ -1751,46 +1731,22 @@ fn build_tree(
         }
     }
 
+    drop(by_record);
     let mut children = vec![Vec::new(); entries.len()];
     for (index, parent) in parent_indices.iter().enumerate() {
         if let Some(parent_index) = parent {
             children[*parent_index].push(index);
         }
     }
-    let aggregates = compute_aggregates(root_index, &children, &entries);
+    drop(parent_indices);
+    let (aggregates, limited, visible) =
+        compute_aggregates(root_index, &children, &entries, max_depth);
     let root_path = format!("{}:\\", drive.to_ascii_uppercase());
-    let root_aggregate = aggregates[root_index];
-    let mut root = TreeDiskNode {
-        path: root_path.clone(),
-        name: format!("{}:", drive.to_ascii_uppercase()),
-        size_bytes: root_aggregate.size_bytes,
-        allocated_size_bytes: root_aggregate.allocated_size_bytes,
-        file_id: 5,
-        file_count: root_aggregate.file_count,
-        is_directory: true,
-        is_truncated: false,
-        flags: 0,
-        detail: None,
-        children: Vec::new(),
+    let status = if stats.skipped_entries > 0 || limited {
+        ScanStatus::Partial
+    } else {
+        ScanStatus::Complete
     };
-    append_children(
-        root_index,
-        &root_path,
-        1,
-        max_depth,
-        &children,
-        &entries,
-        &aggregates,
-        &mut root,
-        &mut stats,
-    );
-
-    let status =
-        if stats.skipped_entries > 0 || root.is_truncated || stats.depth_limited_directories > 0 {
-            ScanStatus::Partial
-        } else {
-            ScanStatus::Complete
-        };
     let mut messages = Vec::new();
     if stats.parse_errors > 0 {
         messages.push(format!(
@@ -1826,19 +1782,66 @@ fn build_tree(
         messages,
     };
     let metadata = SnapshotMetadata {
-        root: root_path,
+        root: root_path.clone(),
         engine: ScanEngine::NtfsMft,
         identity,
         status,
         complete: status == ScanStatus::Complete,
     };
-    Ok(output_from_tree(
-        root,
+    Ok(super::disk_usage::output_from_hierarchy(
+        root_index,
+        visible,
         status,
         ScanEngine::NtfsMft,
         DiskScanSource::Mft,
         diagnostics,
         metadata,
+        |index, parent, depth| {
+            let mut indices = std::mem::take(&mut children[index]);
+            if depth > max_depth {
+                indices.clear();
+            }
+            indices.sort_by(|&left, &right| {
+                aggregates[right]
+                    .allocated_size_bytes
+                    .cmp(&aggregates[left].allocated_size_bytes)
+                    .then_with(|| {
+                        aggregates[right]
+                            .size_bytes
+                            .cmp(&aggregates[left].size_bytes)
+                    })
+                    .then_with(|| entries[left].name.cmp(&entries[right].name))
+            });
+            let entry = &mut entries[index];
+            let root = index == root_index;
+            let name = if root {
+                format!("{}:", drive.to_ascii_uppercase())
+            } else {
+                std::mem::take(&mut entry.name)
+            };
+            let path = if root {
+                root_path.clone()
+            } else {
+                join_path(parent, &name)
+            };
+            let node = TreeDiskNode {
+                path,
+                name,
+                size_bytes: entry.size_bytes,
+                allocated_size_bytes: entry.allocated_size_bytes,
+                file_id: entry.record_number,
+                file_count: aggregates[index].file_count,
+                is_directory: entry.is_directory,
+                is_truncated: depth > max_depth && entry.is_directory,
+                flags: if root { 0 } else { entry_flags(entry) },
+                detail: (!root).then(|| {
+                    let streams = std::mem::take(&mut entry.streams);
+                    detail_with_streams(entry, streams)
+                }),
+                children: Vec::new(),
+            };
+            (node, indices)
+        },
     ))
 }
 
@@ -1861,12 +1864,18 @@ fn compute_aggregates(
     root_index: usize,
     children: &[Vec<usize>],
     entries: &[MftEntry],
-) -> Vec<Aggregate> {
+    max_depth: u32,
+) -> (Vec<Aggregate>, bool, usize) {
     let mut order = Vec::with_capacity(entries.len());
-    let mut stack = vec![root_index];
-    while let Some(index) = stack.pop() {
+    let mut stack = vec![(root_index, 1u32)];
+    let mut limited = false;
+    let mut visible = 0;
+    while let Some((index, depth)) = stack.pop() {
         order.push(index);
-        stack.extend(children[index].iter().copied());
+        visible += usize::from(depth <= max_depth.saturating_add(1));
+        limited |= (depth > max_depth && entries[index].is_directory)
+            || (depth == 1 && max_depth == 1 && !children[index].is_empty());
+        stack.extend(children[index].iter().map(|&child| (child, depth + 1)));
     }
 
     let mut aggregates = vec![Aggregate::default(); entries.len()];
@@ -1893,112 +1902,16 @@ fn compute_aggregates(
         }
         aggregates[index] = aggregate;
     }
-    aggregates
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_children(
-    index: usize,
-    parent_path: &str,
-    depth: u32,
-    max_depth: u32,
-    children: &[Vec<usize>],
-    entries: &[MftEntry],
-    aggregates: &[Aggregate],
-    node: &mut TreeDiskNode,
-    stats: &mut ParseStats,
-) {
-    let mut child_indices = children[index].clone();
-    child_indices.sort_by(|left, right| {
-        aggregates[*right]
-            .allocated_size_bytes
-            .cmp(&aggregates[*left].allocated_size_bytes)
-            .then_with(|| {
-                aggregates[*right]
-                    .size_bytes
-                    .cmp(&aggregates[*left].size_bytes)
-            })
-            .then_with(|| entries[*left].name.cmp(&entries[*right].name))
-    });
-
-    if depth >= max_depth {
-        for child_index in child_indices {
-            let child = &entries[child_index];
-            if child.is_directory {
-                stats.depth_limited_directories = stats.depth_limited_directories.saturating_add(1);
-            }
-            node.children.push(summary_node(
-                child_index,
-                parent_path,
-                entries,
-                aggregates,
-                child.is_directory,
-            ));
-        }
-        node.is_truncated = !node.children.is_empty();
-        return;
-    }
-
-    for child_index in child_indices {
-        let child = &entries[child_index];
-        let child_path = join_path(parent_path, &child.name);
-        let aggregate = aggregates[child_index];
-        let mut child_node = TreeDiskNode {
-            path: child_path.clone(),
-            name: child.name.clone(),
-            size_bytes: aggregate.size_bytes,
-            allocated_size_bytes: aggregate.allocated_size_bytes,
-            file_id: child.record_number,
-            file_count: aggregate.file_count,
-            is_directory: child.is_directory,
-            is_truncated: false,
-            flags: entry_flags(child),
-            detail: Some(entry_detail(child)),
-            children: Vec::new(),
-        };
-        if child.is_directory {
-            append_children(
-                child_index,
-                &child_path,
-                depth + 1,
-                max_depth,
-                children,
-                entries,
-                aggregates,
-                &mut child_node,
-                stats,
-            );
-        }
-        node.children.push(child_node);
-    }
-}
-
-fn summary_node(
-    index: usize,
-    parent_path: &str,
-    entries: &[MftEntry],
-    aggregates: &[Aggregate],
-    truncated: bool,
-) -> TreeDiskNode {
-    let entry = &entries[index];
-    let aggregate = aggregates[index];
-    TreeDiskNode {
-        path: join_path(parent_path, &entry.name),
-        name: entry.name.clone(),
-        size_bytes: aggregate.size_bytes,
-        allocated_size_bytes: aggregate.allocated_size_bytes,
-        file_id: entry.record_number,
-        file_count: aggregate.file_count,
-        is_directory: entry.is_directory,
-        is_truncated: truncated,
-        flags: entry_flags(entry),
-        detail: Some(entry_detail(entry)),
-        children: Vec::new(),
-    }
+    (aggregates, limited, visible)
 }
 
 fn join_path(parent: &str, name: &str) -> String {
-    format!("{}\\{}", parent.trim_end_matches('\\'), name)
+    let parent = parent.trim_end_matches('\\');
+    let mut path = String::with_capacity(parent.len() + 1 + name.len());
+    path.push_str(parent);
+    path.push('\\');
+    path.push_str(name);
+    path
 }
 
 fn entry_flags(entry: &MftEntry) -> u32 {
@@ -2017,6 +1930,10 @@ fn entry_flags(entry: &MftEntry) -> u32 {
 }
 
 fn entry_detail(entry: &MftEntry) -> TreeEntryDetails {
+    detail_with_streams(entry, entry.streams.clone())
+}
+
+fn detail_with_streams(entry: &MftEntry, streams: Vec<DiskStreamDetails>) -> TreeEntryDetails {
     let file_reference = entry.record_number | (u64::from(entry.sequence) << 48);
     TreeEntryDetails {
         mft_record_number: Some(entry.record_number),
@@ -2029,7 +1946,7 @@ fn entry_detail(entry: &MftEntry) -> TreeEntryDetails {
         },
         reparse_tag: entry.reparse_tag,
         link_count: entry.link_count,
-        streams: entry.streams.clone(),
+        streams,
     }
 }
 
@@ -2096,6 +2013,30 @@ fn write_u16(data: &mut [u8], offset: usize, value: u16) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn bitmap_ranges_skip_only_fully_unallocated_blocks() {
+        let mut bits = vec![0; 193];
+        bits[0] = 0x21;
+        bits[128] = 1;
+        bits[192] = 1;
+        assert_eq!(
+            allocated_ranges(1537, 1024, Some(&bits)),
+            vec![(0, 512), (1024, 1537)]
+        );
+        assert_eq!(
+            allocated_ranges(1537, 1024, None),
+            vec![(0, 1024), (1024, 1537)]
+        );
+        assert_eq!(
+            allocated_ranges(1537, 1024, Some(&bits[..64])),
+            vec![(0, 1024), (1024, 1537)]
+        );
+        assert_eq!(
+            allocated_ranges(1537, 512, Some(&bits)),
+            vec![(0, 512), (1024, 1536), (1536, 1537)]
+        );
+    }
 
     #[test]
     fn counts_only_requested_bitmap_bits() {
@@ -2248,8 +2189,7 @@ mod tests {
         assert_eq!(stream.run_count, 0);
     }
 
-    #[test]
-    fn merges_extension_links_when_base_attribute_list_is_not_resident() {
+    fn extension_fixture() -> (MftEntry, MftEntry, MftEntry) {
         let root = MftEntry {
             record_number: 5,
             base_reference: 0,
@@ -2314,6 +2254,46 @@ mod tests {
             is_reparse: false,
         };
 
+        (root, base, extension)
+    }
+
+    #[test]
+    fn ordered_links_keep_details_and_charge_the_first_visible_alias_once() {
+        let (root, mut base, extension) = extension_fixture();
+        base.links.push(FileLink {
+            name: "z.bin".into(),
+            ..extension.links[0].clone()
+        });
+        base.links.push(FileLink {
+            name: "DOS.BIN".into(),
+            namespace: 2,
+            ..extension.links[0].clone()
+        });
+        let scan = build_tree(
+            'C',
+            64,
+            vec![root, base],
+            vec![extension],
+            ParseStats::default(),
+            SnapshotIdentity::default(),
+        )
+        .unwrap();
+        let snapshot = scan.snapshot;
+        assert_eq!(snapshot.summary.file_count, 2);
+        assert_eq!(snapshot.summary.hard_link_count, 1);
+        assert_eq!(snapshot.summary.unique_allocated_size_bytes, 8_000_000_000);
+        assert_eq!(snapshot.summary.allocated_size_bytes, 16_000_000_000);
+        assert_eq!(snapshot.details[0].path, r"C:\large.bin");
+        assert_eq!(snapshot.details[1].path, r"C:\z.bin");
+        assert_eq!(snapshot.details[1].link_count, 2);
+        assert_eq!(snapshot.details[1].unique_allocated_size_bytes, 0);
+        assert!(!snapshot.nodes[1].shared_alias);
+        assert!(snapshot.nodes[2].shared_alias);
+    }
+
+    #[test]
+    fn merges_extension_links_when_base_attribute_list_is_not_resident() {
+        let (root, base, extension) = extension_fixture();
         let output = build_tree(
             'C',
             u32::MAX,
@@ -2348,9 +2328,16 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         let started = Instant::now();
-        let result = scan_volume('C', 3, &cancel, &progress, true)
-            .unwrap()
-            .result;
+        let result = scan_volume(
+            'C',
+            3,
+            &cancel,
+            &progress,
+            true,
+            crate::analyzer::disk_usage::StorageTier::NVMe,
+        )
+        .unwrap()
+        .result;
         eprintln!(
             "NTFS MFT benchmark: {:?}, {} files (tree {}), {} directories, {} bytes, engine={:?}",
             started.elapsed(),

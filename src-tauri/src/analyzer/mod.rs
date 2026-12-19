@@ -6,3 +6,5 @@ pub mod export;
 pub(crate) mod ntfs_mft;
 pub mod snapshot;
 pub mod usn_journal;
+#[cfg(windows)]
+pub(crate) mod volume_watch;

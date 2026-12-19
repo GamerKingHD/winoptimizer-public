@@ -502,20 +502,35 @@ pub fn run() {
     run_with_runtime(runtime);
 }
 
-/// Start the application with an explicitly selected runtime.
-///
-/// Fixture mode swaps host adapters for deterministic implementations while
-/// retaining production command registration and the bundled frontend.
-pub fn run_with_runtime(runtime: RuntimeContext) {
-    let _ = env_logger::try_init();
+pub use launch::run_with_runtime;
 
-    // UndoLog is lazily initialized on first use — the OnceLock inside
-    // AppState defers SQLite open until the first mutation, so the
-    // webview window appears faster.
-    let state = create_app_state_with_runtime(runtime)
-        .expect("WinOptimizer could not initialize its runtime data path");
-    prepare_app_state(&state);
+// Keep asset embedding and startup edits in a separate codegen unit from
+// the large generated IPC handler.
+mod launch {
+    use super::{app_builder, create_app_state_with_runtime, prepare_app_state, RuntimeContext};
 
+    /// Start the application with an explicitly selected runtime.
+    ///
+    /// Fixture mode swaps host adapters for deterministic implementations while
+    /// retaining production command registration and the bundled frontend.
+    pub fn run_with_runtime(runtime: RuntimeContext) {
+        let _ = env_logger::try_init();
+
+        // UndoLog is lazily initialized on first use — the OnceLock inside
+        // AppState defers SQLite open until the first mutation, so the
+        // webview window appears faster.
+        let state = create_app_state_with_runtime(runtime)
+            .expect("WinOptimizer could not initialize its runtime data path");
+        prepare_app_state(&state);
+
+        app_builder(state)
+            .run(tauri::generate_context!())
+            .expect("Failed to start WinOptimizer");
+    }
+}
+
+#[inline(never)]
+fn app_builder(state: Arc<AppState>) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .manage(state)
         .invoke_handler(tauri::generate_handler![
@@ -632,8 +647,6 @@ pub fn run_with_runtime(runtime: RuntimeContext) {
             preview_operation_undo,
             execute_operation_undo,
         ])
-        .run(tauri::generate_context!())
-        .expect("Failed to start WinOptimizer");
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@
     "tauri:dev": "tauri dev",
     "build": "cmd /c .\\build.bat",
     "build:release": "cmd /c .\\build.bat --release",
-    "build:frontend": "vite build --outDir .build/frontend",
+    "build:frontend": "node scripts/build-frontend.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",

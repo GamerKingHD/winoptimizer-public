@@ -145,6 +145,54 @@ fn open_volume(drive_letter: char) -> Result<HANDLE, String> {
     Ok(handle)
 }
 
+/// Best-effort NTFS metadata read-ahead. Limit both the number of calls
+/// and the buffer size. Only read the continuation cursor, discarding names.
+pub(super) fn read_ahead(
+    drive: char,
+    first: u64,
+    last: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) {
+    let Ok(handle) = open_volume(drive) else {
+        return;
+    };
+    let mut request = MftEnumData {
+        start_file_reference_number: first,
+        low_usn: 0,
+        high_usn: i64::MAX,
+    };
+    let mut buffer = vec![0u8; 1024 * 1024];
+    for _ in 0..8 {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let mut used = 0;
+        let result = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_ENUM_USN_DATA,
+                Some(std::ptr::from_ref(&request).cast()),
+                std::mem::size_of::<MftEnumData>() as u32,
+                Some(buffer.as_mut_ptr().cast()),
+                buffer.len() as u32,
+                Some(&mut used),
+                None,
+            )
+        };
+        if result.is_err() || used <= 8 {
+            break;
+        }
+        let next = u64::from_le_bytes(buffer[..8].try_into().unwrap());
+        if next <= request.start_file_reference_number || next > last {
+            break;
+        }
+        request.start_file_reference_number = next;
+    }
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+}
+
 /// Query the USN journal bounds for a volume.
 fn query_usn_journal(handle: HANDLE) -> Result<UsnJournalData, String> {
     let mut ujd: UsnJournalData = unsafe { std::mem::zeroed() };

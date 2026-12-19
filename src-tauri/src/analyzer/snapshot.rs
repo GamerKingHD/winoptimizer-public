@@ -167,6 +167,8 @@ pub struct DiskSnapshot {
 /// child indexes instead of scanning every node on every click.
 #[derive(Debug)]
 pub struct DiskSnapshotIndex {
+    #[cfg(windows)]
+    pub(crate) watch: Option<super::volume_watch::VolumeWatch>,
     pub snapshot: Arc<DiskSnapshot>,
     pub children: HashMap<Option<u64>, Vec<usize>>,
 }
@@ -184,7 +186,12 @@ impl DiskSnapshotIndex {
                 .or_insert_with(Vec::new)
                 .push(index);
         }
-        Self { snapshot, children }
+        Self {
+            #[cfg(windows)]
+            watch: None,
+            snapshot,
+            children,
+        }
     }
 }
 

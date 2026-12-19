@@ -18,10 +18,7 @@ strip = true
 codegen-units = 1
 panic = "abort"
 
-# Fast release-ish build: optimization without expensive LTO/link step.
-# Use for quick testing of optimized code. ~2-5x faster to compile than full release.
-# incremental=true enables per-module recompilation — changing one .rs file only
-# rebuilds that module, not the whole crate (adds ~1-2% binary size).
+# Keep dependencies optimized and reuse their existing build artifacts.
 [profile.release-fast]
 inherits = "release"
 opt-level = 2
@@ -30,6 +27,11 @@ strip = false
 codegen-units = 16
 incremental = false
 panic = "abort"
+
+# Finer codegen units let small edits reuse more of the local crate.
+[profile.release-fast.package.winoptimizer]
+incremental = true
+codegen-units = 256
 
 # Debug build with some optimization: debuggable but not glacial.
 # Good for profiling or when debug builds are too slow at runtime.
